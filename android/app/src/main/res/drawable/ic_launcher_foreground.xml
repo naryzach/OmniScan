@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- scan ring -->
+    <path
+        android:pathData="M24,54a30,30 0 1,0 60,0a30,30 0 1,0 -60,0"
+        android:strokeColor="#FF1D3B63"
+        android:strokeWidth="5" />
+    <path
+        android:pathData="M24,54A30,30 0 0 1 54,24"
+        android:strokeColor="#FF35E0E8"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M84,54A30,30 0 0 1 54,84"
+        android:strokeColor="#FF35E0E8"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round" />
+    <!-- heartbeat trace -->
+    <path
+        android:pathData="M30,56H43L48,44L56,68L62,52L66,56H78"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

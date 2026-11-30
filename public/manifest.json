@@ -1,0 +1,17 @@
+{
+  "name": "OmniScan",
+  "short_name": "OmniScan",
+  "description": "OBD-II scan tool: trouble codes, live data and emissions readiness for ELM327 Bluetooth adapters",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090e",
+  "theme_color": "#0a0d14",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
