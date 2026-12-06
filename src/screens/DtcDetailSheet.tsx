@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ShieldAlert, ShieldCheck, ChevronDown, Wrench, Clock, DollarSign, AlertOctagon } from 'lucide-react';
 import { DTC, FreezeFrameData } from '../types/obd';
+import { getDtcInfo } from '../data/dtcDatabase';
 import { Card, Chip, SectionTitle, Sheet } from '../ui/primitives';
 import { SEVERITY_LABEL } from '../ui/format';
 import { cn } from '../utils/cn';
@@ -10,7 +11,7 @@ const TYPE_LABEL = { confirmed: 'Stored', pending: 'Pending', permanent: 'Perman
 const PROB_TONE = { 'Very Common': 'bad', Common: 'warn', 'Less Common': 'default' } as const;
 
 export const DtcDetailSheet: React.FC<{ dtc: DTC; freezeFrame: FreezeFrameData | null; onClose: () => void }> = ({ dtc, freezeFrame, onClose }) => {
-  const info = dtc.details;
+  const info = dtc.details ?? (dtc.code ? getDtcInfo(dtc.code) : undefined);
   const [done, setDone] = useState<Record<number, boolean>>({});
   const [openStep, setOpenStep] = useState<number | null>(null);
 

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { Download, Trash2, Save, FileJson, FileText, LineChart, AlertTriangle } from 'lucide-react';
-import { VehicleProfile, TerminalLog } from '../types/obd';
+import { DTC, FreezeFrameData, VehicleProfile, TerminalLog } from '../types/obd';
 import { DriveRecord, SessionStorage, TelemetrySample } from '../services/storage/sessionStorage';
-import { shareOrSaveTextFile } from '../services/storage/fileExport';
+import { shareOrSavePdfFile, shareOrSaveTextFile } from '../services/storage/fileExport';
+import { generateDriveDataPdf } from '../services/report/driveDataPdfGenerator';
 import { Button, Card, Chip, EmptyState, SectionTitle, Sheet } from '../ui/primitives';
 import { vehicleName } from '../ui/format';
 import { obd } from '../state/obdController';
 import { DriveDetailSheet } from './DriveDetailSheet';
+import { DtcDetailSheet } from './DtcDetailSheet';
 
 interface Props {
   vehicle: VehicleProfile;
@@ -22,8 +24,24 @@ export const RecordsSheet: React.FC<Props> = ({ vehicle, activeSamples, logs, on
   const [confirmAll, setConfirmAll] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<DriveRecord | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<DriveRecord | null>(null);
+  const [selectedDtc, setSelectedDtc] = useState<{ dtc: DTC; freezeFrame: FreezeFrameData | null } | null>(null);
+  const [exportingPdfId, setExportingPdfId] = useState<string | null>(null);
 
   const say = (res: { success: boolean; message: string }) => obd.toast(res.success ? 'success' : 'error', res.message);
+
+  const exportDriveDataPdf = async (rec: DriveRecord) => {
+    setExportingPdfId(rec.id);
+    try {
+      const doc = generateDriveDataPdf(rec);
+      const vinTag = rec.vehicle.vin ? rec.vehicle.vin.slice(0, 8) : 'OBD';
+      const filename = `OmniScan-DriveData-${vinTag}-${rec.id}.pdf`;
+      say(await shareOrSavePdfFile(filename, doc.output('datauristring'), doc.output('blob'), 'Export Drive Data PDF'));
+    } catch (err: any) {
+      obd.toast('error', `Could not create drive data PDF: ${err?.message || 'unknown error'}`);
+    } finally {
+      setExportingPdfId(null);
+    }
+  };
   const stamp = Date.now();
 
   const exportActive = async () => {
@@ -147,10 +165,18 @@ export const RecordsSheet: React.FC<Props> = ({ vehicle, activeSamples, logs, on
                         </Chip>
                       )}
                       {rec.dtcs && rec.dtcs.length > 0 ? (
-                        Array.from(new Set(rec.dtcs.map(d => d.code))).map(code => (
-                          <Chip key={code} tone="bad" className="font-mono font-bold">
-                            {code}
-                          </Chip>
+                        Array.from(new Map(rec.dtcs.map(d => [d.code, d])).values()).map(d => (
+                          <button
+                            key={d.code}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedDtc({ dtc: d, freezeFrame: rec.freezeFrame ?? null });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 active:bg-red-500/35 px-2.5 py-0.5 font-mono text-xs font-bold text-red-300 transition-colors cursor-pointer"
+                          >
+                            {d.code}
+                          </button>
                         ))
                       ) : rec.dtcCount > 0 ? (
                         <Chip tone="warn">{rec.dtcCount} code{rec.dtcCount === 1 ? '' : 's'} (unrecorded)</Chip>
@@ -159,9 +185,10 @@ export const RecordsSheet: React.FC<Props> = ({ vehicle, activeSamples, logs, on
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
-                      <Button size="sm" icon={<Download className="h-4 w-4" />} onClick={async () => say(await shareOrSaveTextFile(`OmniScan-Drive-${rec.id}.csv`, SessionStorage.generateCsv(rec.samples, rec.vehicle, rec), 'text/csv', 'Export drive'))}>CSV</Button>
-                      <Button size="sm" icon={<FileJson className="h-4 w-4" />} onClick={async () => say(await shareOrSaveTextFile(`OmniScan-Drive-${rec.id}.json`, SessionStorage.generateJson(rec), 'application/json', 'Export drive'))}>JSON</Button>
+                    <div className="grid grid-cols-3 gap-2 pt-0.5" onClick={(e) => e.stopPropagation()}>
+                      <Button size="sm" icon={<LineChart className="h-3.5 w-3.5 text-cyan-300" />} loading={exportingPdfId === rec.id} onClick={() => void exportDriveDataPdf(rec)}>PDF</Button>
+                      <Button size="sm" icon={<Download className="h-3.5 w-3.5" />} onClick={async () => say(await shareOrSaveTextFile(`OmniScan-Drive-${rec.id}.csv`, SessionStorage.generateCsv(rec.samples, rec.vehicle, rec), 'text/csv', 'Export drive'))}>CSV</Button>
+                      <Button size="sm" icon={<FileJson className="h-3.5 w-3.5" />} onClick={async () => say(await shareOrSaveTextFile(`OmniScan-Drive-${rec.id}.json`, SessionStorage.generateJson(rec), 'application/json', 'Export drive'))}>JSON</Button>
                     </div>
                   </Card>
                 ))}
@@ -186,6 +213,14 @@ export const RecordsSheet: React.FC<Props> = ({ vehicle, activeSamples, logs, on
             remove(id);
             setSelectedRecord(null);
           }}
+        />
+      )}
+
+      {selectedDtc && (
+        <DtcDetailSheet
+          dtc={selectedDtc.dtc}
+          freezeFrame={selectedDtc.freezeFrame}
+          onClose={() => setSelectedDtc(null)}
         />
       )}
 

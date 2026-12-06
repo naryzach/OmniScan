@@ -1,15 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
   Download, FileJson, Trash2, FileText, LineChart, Table,
-  Clock, Gauge, Zap, Search, ShieldCheck, ChevronLeft, ChevronRight, Activity, AlertTriangle
+  Search, ChevronLeft, ChevronRight, AlertTriangle
 } from 'lucide-react';
-import { DriveRecord, SessionStorage, TelemetrySample } from '../services/storage/sessionStorage';
-import { shareOrSaveTextFile } from '../services/storage/fileExport';
+import { DTC } from '../types/obd';
+import { DriveRecord, SessionStorage } from '../services/storage/sessionStorage';
+import { shareOrSavePdfFile, shareOrSaveTextFile } from '../services/storage/fileExport';
+import { generateDriveDataPdf } from '../services/report/driveDataPdfGenerator';
 import { DriveHistoricalGraph } from '../components/DriveHistoricalGraph';
 import { Button, Card, Chip, EmptyState, SectionTitle, Segmented, Sheet, Stat } from '../ui/primitives';
 import { vehicleName } from '../ui/format';
 import { obd } from '../state/obdController';
 import { cn } from '../utils/cn';
+import { DtcRow } from './DtcRow';
+import { DtcDetailSheet } from './DtcDetailSheet';
 
 type DetailTab = 'charts' | 'data' | 'summary';
 
@@ -26,19 +30,36 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
   const [filterMode, setFilterMode] = useState<'all' | 'moving' | 'load' | 'accel'>('all');
   const [page, setPage] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [selectedDtc, setSelectedDtc] = useState<DTC | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const pageSize = 50;
 
   const say = (res: { success: boolean; message: string }) =>
     obd.toast(res.success ? 'success' : 'error', res.message);
 
   const exportCsv = async () => {
-    const csv = SessionStorage.generateCsv(record.samples, record.vehicle);
+    const csv = SessionStorage.generateCsv(record.samples, record.vehicle, record);
     say(await shareOrSaveTextFile(`OmniScan-Drive-${record.id}.csv`, csv, 'text/csv', 'Export drive CSV'));
   };
 
   const exportJson = async () => {
     const json = SessionStorage.generateJson(record);
     say(await shareOrSaveTextFile(`OmniScan-Drive-${record.id}.json`, json, 'application/json', 'Export drive JSON'));
+  };
+
+  const exportDataPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const doc = generateDriveDataPdf(record);
+      const vinTag = record.vehicle.vin ? record.vehicle.vin.slice(0, 8) : 'OBD';
+      const filename = `OmniScan-DriveData-${vinTag}-${record.id}.pdf`;
+      const res = await shareOrSavePdfFile(filename, doc.output('datauristring'), doc.output('blob'), 'Export Drive Data PDF');
+      say(res);
+    } catch (err: any) {
+      obd.toast('error', `Could not create drive data PDF: ${err?.message || 'unknown error'}`);
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   // Filtered samples for data log table
@@ -75,32 +96,41 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
   const carTitle = vehicleName(record.vehicle) || 'OBD-II Vehicle';
 
   return (
-    <Sheet
-      title={record.dateFormatted}
-      subtitle={`${carTitle} · ${record.durationFormatted} (${record.sampleCount} pts)`}
-      onClose={onClose}
-      tall
-      footer={
-        <div className="space-y-2">
-          <Button
-            variant="primary"
-            block
-            icon={<FileText className="h-4 w-4" />}
-            onClick={() => onBuildReport(record)}
-          >
-            Build Diagnostic Report
-          </Button>
-          <div className="grid grid-cols-2 gap-2">
-            <Button size="sm" icon={<Download className="h-4 w-4" />} onClick={exportCsv}>
-              CSV
+    <>
+      <Sheet
+        title={record.dateFormatted}
+        subtitle={`${carTitle} · ${record.durationFormatted} (${record.sampleCount} pts)`}
+        onClose={onClose}
+        tall
+        footer={
+          <div className="space-y-2">
+            <Button
+              variant="primary"
+              block
+              icon={<FileText className="h-4 w-4" />}
+              onClick={() => onBuildReport(record)}
+            >
+              Build Diagnostic Report
             </Button>
-            <Button size="sm" icon={<FileJson className="h-4 w-4" />} onClick={exportJson}>
-              JSON
-            </Button>
+            <div className="grid grid-cols-3 gap-2">
+              <Button
+                size="sm"
+                loading={exportingPdf}
+                icon={<LineChart className="h-4 w-4 text-cyan-300" />}
+                onClick={exportDataPdf}
+              >
+                PDF
+              </Button>
+              <Button size="sm" icon={<Download className="h-4 w-4" />} onClick={exportCsv}>
+                CSV
+              </Button>
+              <Button size="sm" icon={<FileJson className="h-4 w-4" />} onClick={exportJson}>
+                JSON
+              </Button>
+            </div>
           </div>
-        </div>
-      }
-    >
+        }
+      >
       <div className="space-y-4 pb-2">
         {/* Metric summary grid */}
         <div className="grid grid-cols-3 gap-2">
@@ -135,13 +165,16 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
             {record.dtcs && record.dtcs.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {record.dtcs.map((d, i) => (
-                  <span
-                    key={d.code + i}
-                    className="inline-flex items-center gap-1 rounded bg-red-900/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-200 border border-red-700/50"
+                  <button
+                    key={d.code + d.type + i}
+                    type="button"
+                    onClick={() => setSelectedDtc(d)}
+                    className="inline-flex items-center gap-1 rounded bg-red-900/40 hover:bg-red-900/70 active:bg-red-900/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-200 border border-red-700/50 transition-colors cursor-pointer"
                   >
                     {d.code}
                     {d.type && <span className="text-[10px] text-red-400 font-normal">({d.type})</span>}
-                  </span>
+                    <ChevronRight className="h-3 w-3 text-red-400" />
+                  </button>
                 ))}
               </div>
             ) : (
@@ -426,14 +459,7 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
                 <SectionTitle>Recorded Trouble Codes ({record.dtcs.length})</SectionTitle>
                 <div className="space-y-2">
                   {record.dtcs.map((d, i) => (
-                    <Card key={d.code + i} className="p-3 text-xs space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-white">{d.code}</span>
-                        <Chip tone={d.severity === 'critical' ? 'bad' : d.severity === 'moderate' ? 'warn' : 'info'}>{d.severity}</Chip>
-                        <Chip>{d.type}</Chip>
-                      </div>
-                      <div className="text-slate-200">{d.description}</div>
-                    </Card>
+                    <DtcRow key={d.code + d.type + i} dtc={d} onClick={() => setSelectedDtc(d)} />
                   ))}
                 </div>
               </div>
@@ -530,6 +556,15 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
           </div>
         )}
       </div>
-    </Sheet>
+      </Sheet>
+
+      {selectedDtc && (
+        <DtcDetailSheet
+          dtc={selectedDtc}
+          freezeFrame={record.freezeFrame ?? null}
+          onClose={() => setSelectedDtc(null)}
+        />
+      )}
+    </>
   );
 };

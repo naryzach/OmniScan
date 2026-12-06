@@ -247,15 +247,15 @@ export const LiveScreen: React.FC<{ s: ObdSnapshot; onExport: () => void; goHome
       {header}
 
       {/* Graph Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs font-medium text-slate-400 mr-1">Window:</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="flex items-center gap-1 shrink-0">
+          <span className="hidden sm:inline text-xs font-medium text-slate-400 mr-1">Window:</span>
           {[15, 30, 60].map(sec => (
             <button
               key={sec}
               onClick={() => setWindowSec(sec)}
               className={cn(
-                'rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors',
+                'rounded-lg px-2 py-1 text-xs font-semibold transition-colors',
                 windowSec === sec ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'bg-slate-900 text-slate-400 border border-slate-800'
               )}
             >
@@ -264,10 +264,11 @@ export const LiveScreen: React.FC<{ s: ObdSnapshot; onExport: () => void; goHome
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 ml-auto shrink-0">
           <Button
             size="sm"
             variant="ghost"
+            className="px-2.5 whitespace-nowrap"
             icon={paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
             onClick={() => setPaused(p => !p)}
           >
@@ -277,6 +278,7 @@ export const LiveScreen: React.FC<{ s: ObdSnapshot; onExport: () => void; goHome
           <Button
             size="sm"
             variant="secondary"
+            className="px-2.5 whitespace-nowrap"
             icon={<SlidersHorizontal className="h-4 w-4" />}
             onClick={() => setEditingGraph(true)}
           >

@@ -178,16 +178,20 @@ export const ListGroup: React.FC<{ children: React.ReactNode; className?: string
   <div className={cn('rounded-2xl border border-slate-800 bg-slate-900/70 divide-y divide-slate-800 overflow-hidden', className)}>{children}</div>
 );
 
-export const Stat: React.FC<{ label: string; value: React.ReactNode; unit?: string; tone?: Tone; sub?: string; className?: string }> = ({ label, value, unit, tone = 'default', sub, className }) => (
-  <div className={cn('rounded-2xl border p-3 min-w-0', TONE_BORDER[tone], TONE_BG[tone], className)}>
-    <div className="text-xs font-medium text-slate-400 truncate">{label}</div>
-    <div className="mt-1 flex items-baseline gap-1 min-w-0">
-      <span className="text-2xl font-bold tabular-nums text-white truncate">{value}</span>
-      {unit && <span className="text-xs text-slate-400">{unit}</span>}
+export const Stat: React.FC<{ label: string; value: React.ReactNode; unit?: string; tone?: Tone; sub?: string; className?: string }> = ({ label, value, unit, tone = 'default', sub, className }) => {
+  const valLen = typeof value === 'string' || typeof value === 'number' ? String(value).length : 0;
+  const valueSize = valLen >= 4 ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl';
+  return (
+    <div className={cn('rounded-2xl border px-2.5 py-2.5 sm:p-3 min-w-0', TONE_BORDER[tone], TONE_BG[tone], className)}>
+      <div className="text-xs font-medium text-slate-400 truncate">{label}</div>
+      <div className="mt-1 flex items-baseline gap-1 min-w-0">
+        <span className={cn(valueSize, 'font-bold tabular-nums leading-tight text-white whitespace-nowrap')}>{value}</span>
+        {unit && <span className="text-[11px] sm:text-xs text-slate-400 shrink-0">{unit}</span>}
+      </div>
+      {sub && <div className="mt-0.5 text-xs text-slate-400 truncate">{sub}</div>}
     </div>
-    {sub && <div className="mt-0.5 text-xs text-slate-400 truncate">{sub}</div>}
-  </div>
-);
+  );
+};
 
 export const EmptyState: React.FC<{ icon: React.ReactNode; title: string; text?: string; action?: React.ReactNode }> = ({ icon, title, text, action }) => (
   <div className="flex flex-col items-center text-center px-6 py-10 gap-3">
