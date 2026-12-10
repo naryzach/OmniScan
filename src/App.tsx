@@ -2,63 +2,53 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { DTC } from './types/obd';
 import { useObd, obd } from './state/obdController';
-import { BottomNav, TabId, TopBar, ToastHost } from './shell/Shell';
-import { HomeScreen } from './screens/HomeScreen';
+import { BottomNav, TabId, ToastHost, liveness } from './shell/Shell';
+import { CarScreen } from './screens/CarScreen';
 import { CodesScreen } from './screens/CodesScreen';
-import { LiveScreen } from './screens/LiveScreen';
-import { MonitorsScreen } from './screens/MonitorsScreen';
-import { MoreScreen, TerminalSheet } from './screens/MoreScreen';
+import { DriveTab } from './screens/DriveTab';
+import { DataScreen } from './screens/DataScreen';
+import { HistoryScreen } from './screens/HistoryScreen';
+import { SettingsSheet } from './screens/SettingsSheet';
+import { TerminalSheet } from './screens/TerminalSheet';
 import { DtcDetailSheet } from './screens/DtcDetailSheet';
 import { ConnectOptions, ConnectionDetails } from './screens/Connection';
 import { Sheet } from './ui/primitives';
 import { ReportSheet } from './screens/ReportSheet';
-import { RecordsSheet } from './screens/RecordsSheet';
 import { BackupSheet } from './screens/BackupSheet';
 import { SymptomTroubleshooter } from './components/SymptomTroubleshooter';
-import { SessionStorage, DriveRecord } from './services/storage/sessionStorage';
-import { shareOrSaveTextFile } from './services/storage/fileExport';
+import { DriveRecord } from './services/storage/sessionStorage';
 import { backgroundDriveService } from './services/storage/backgroundDriveMode';
 import { DeviceStorage } from './services/obd/deviceStorage';
 import { initBackButton } from './ui/backStack';
+import { feel } from './ui/feel';
+import { refreshStatusNotification, startStatusNotification } from './state/statusNotification';
+import { marker, useTriggerSettings } from './state/events';
+import { configureTriggers, onNativeTrigger } from './services/events/triggers';
+
+type SheetId = 'connection' | 'report' | 'symptoms' | 'settings';
 
 export const App: React.FC = () => {
   const s = useObd();
-  const [tab, setTab] = useState<TabId>('home');
-  const [sheet, setSheet] = useState<null | 'connection' | 'report' | 'records' | 'symptoms' | 'terminal' | 'backup'>(null);
+  const [tab, setTab] = useState<TabId>(() => feel.get().startTab);
+  const [sheet, setSheet] = useState<SheetId | null>(null);
+  /** tools opened on top of Settings */
+  const [tool, setTool] = useState<'backup' | 'terminal' | null>(null);
   const [reportDriveRecord, setReportDriveRecord] = useState<DriveRecord | null>(null);
   const [selectedDtc, setSelectedDtc] = useState<DTC | null>(null);
-  const mainRef = useRef<HTMLElement>(null);
+  const triggers = useTriggerSettings();
 
-  const closeSheet = useCallback(() => {
-    setSheet(null);
-    setTimeout(() => {
-      if (typeof document !== 'undefined' && document.querySelectorAll('[role="dialog"]').length === 0) {
-        document.body.style.overflow = '';
-      }
-    }, 50);
-  }, []);
-  const closeDtc = useCallback(() => {
-    setSelectedDtc(null);
-    setTimeout(() => {
-      if (typeof document !== 'undefined' && document.querySelectorAll('[role="dialog"]').length === 0) {
-        document.body.style.overflow = '';
-      }
-    }, 50);
-  }, []);
+  const closeSheet = useCallback(() => setSheet(null), []);
 
   const changeTab = (t: TabId) => {
     setTab(t);
-    if (typeof document !== 'undefined' && document.querySelectorAll('[role="dialog"]').length === 0) {
-      document.body.style.overflow = '';
-    }
     window.scrollTo({ top: 0 });
   };
 
-  // Android back button: close sheets, then go to Home, then leave
+  // Android back button: close sheets, then go to Car, then leave
   const tabRef = useRef(tab);
   tabRef.current = tab;
   useEffect(() => initBackButton(() => {
-    if (tabRef.current !== 'home') { setTab('home'); return true; }
+    if (tabRef.current !== 'car') { setTab('car'); return true; }
     return false;
   }), []);
 
@@ -71,9 +61,30 @@ export const App: React.FC = () => {
 
   // Keep the drive being recorded while the screen is off (foreground service)
   useEffect(() => {
-    if (s.link === 'ready' && s.kind !== 'demo') void backgroundDriveService.start();
+    if (s.link === 'ready' && s.kind !== 'demo') void backgroundDriveService.start().then(refreshStatusNotification);
     if (s.link === 'closed' || s.link === 'idle') void backgroundDriveService.stop();
   }, [s.link, s.kind]);
+
+  // The hardware buttons for marking events are only taken over while the car is on
+  // (or while a drive's adapter link is briefly lost)
+  const driving = (s.link === 'ready' && (s.vehicleState === 'running' || s.vehicleState === 'ignition_on'))
+    || (s.link === 'reconnecting' && s.recording.active);
+  useEffect(() => {
+    configureTriggers({
+      volume: triggers.volume && (driving || tab === 'drive'),
+      notification: triggers.notification && driving,
+      media: triggers.media && driving,
+    });
+    refreshStatusNotification();
+  }, [triggers, driving, tab]);
+
+  useEffect(() => startStatusNotification(), []);
+
+  useEffect(() => onNativeTrigger(e => {
+    if (e.action === 'press') marker.press(e.source, e.at, e.appVisible);
+    else if (e.action === 'release') marker.release(e.source);
+    else marker.mark(e.source, e.at);
+  }), []);
 
   // Last chance to keep a drive when the app is closed
   useEffect(() => {
@@ -82,43 +93,33 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('pagehide', save);
   }, []);
 
-  const exportCsv = async () => {
-    const samples = obd.recorderSamples;
-    if (samples.length === 0) {
-      obd.toast('info', 'No drive data recorded yet. Recording starts when the engine starts.');
-      return;
-    }
-    const csv = SessionStorage.generateCsv(samples, s.vehicle);
-    const res = await shareOrSaveTextFile(`OmniScan-${s.vehicle.vin || 'drive'}-${Date.now()}.csv`, csv, 'text/csv', 'Export drive data');
-    obd.toast(res.success ? 'success' : 'error', res.message);
-  };
-
-  const openDtc = (d: DTC) => setSelectedDtc(d);
   const connectedLike = s.link === 'ready' || s.link === 'reconnecting';
+  const openReport = (record: DriveRecord | null) => { setReportDriveRecord(record); setSheet('report'); };
 
   return (
-    <div className="flex min-h-full flex-col bg-[#080c14] text-slate-100">
-      <TopBar snapshot={s} onOpenConnection={() => setSheet('connection')} />
+    <div className="flex min-h-full flex-col bg-bg text-ink">
+      {/* keeps scrolled content from showing through the status bar */}
+      <div aria-hidden="true" className="fixed inset-x-0 top-0 z-30 bg-bg" style={{ height: 'var(--sat)' }} />
       <ToastHost toast={s.toast} />
 
-      <main ref={mainRef} className="mx-auto w-full max-w-3xl flex-1 px-4 pt-3" style={{ paddingBottom: 'calc(88px + var(--sab))' }}>
-        {tab === 'home' && <HomeScreen s={s} go={changeTab} openDtc={openDtc} openReport={() => { setReportDriveRecord(null); setSheet('report'); }} openRecords={() => setSheet('records')} />}
-        {tab === 'codes' && <CodesScreen s={s} openDtc={openDtc} openSymptoms={() => setSheet('symptoms')} goHome={() => changeTab('home')} />}
-        {tab === 'live' && <LiveScreen s={s} onExport={exportCsv} goHome={() => changeTab('home')} openRecords={() => setSheet('records')} />}
-        {tab === 'monitors' && <MonitorsScreen s={s} goHome={() => changeTab('home')} />}
-        {tab === 'more' && (
-          <MoreScreen
+      <main className="mx-auto w-full max-w-3xl flex-1 px-4" style={{ paddingTop: 'var(--sat)', paddingBottom: 'calc(var(--nav-h) + var(--sab) + 36px)' }}>
+        {tab === 'car' && (
+          <CarScreen
             s={s}
-            openReport={() => { setReportDriveRecord(null); setSheet('report'); }}
-            openRecords={() => setSheet('records')}
-            openSymptoms={() => setSheet('symptoms')}
-            openTerminal={() => setSheet('terminal')}
-            openBackup={() => setSheet('backup')}
+            openCodes={() => changeTab('codes')}
+            openConnection={() => setSheet('connection')}
+            openSettings={() => setSheet('settings')}
+            openReport={() => openReport(null)}
+            openDtc={setSelectedDtc}
           />
         )}
+        {tab === 'codes' && <CodesScreen s={s} openDtc={setSelectedDtc} openSymptoms={() => setSheet('symptoms')} goCar={() => changeTab('car')} />}
+        {tab === 'drive' && <DriveTab s={s} goCar={() => changeTab('car')} />}
+        {tab === 'data' && <DataScreen s={s} goCar={() => changeTab('car')} />}
+        {tab === 'history' && <HistoryScreen s={s} onBuildReport={openReport} />}
       </main>
 
-      <BottomNav active={tab} onChange={changeTab} codeCount={s.dtcs.length} />
+      <BottomNav active={tab} onChange={changeTab} codeCount={s.dtcs.length} quiet={liveness(s) !== 'live'} />
 
       {sheet === 'connection' && (
         <Sheet title={connectedLike ? 'Connection' : 'Connect'} onClose={closeSheet}>
@@ -130,7 +131,9 @@ export const App: React.FC = () => {
         </Sheet>
       )}
 
-      {sheet === 'terminal' && <TerminalSheet s={s} onClose={closeSheet} />}
+      {sheet === 'settings' && <SettingsSheet s={s} onClose={closeSheet} openBackup={() => setTool('backup')} openTerminal={() => setTool('terminal')} />}
+      {tool === 'backup' && <BackupSheet onClose={() => setTool(null)} />}
+      {tool === 'terminal' && <TerminalSheet s={s} onClose={() => setTool(null)} />}
 
       {sheet === 'symptoms' && (
         <Sheet title="Symptom guide" onClose={closeSheet} tall>
@@ -138,7 +141,15 @@ export const App: React.FC = () => {
         </Sheet>
       )}
 
-      {selectedDtc && <DtcDetailSheet dtc={selectedDtc} freezeFrame={s.freezeFrame} onClose={closeDtc} />}
+      {selectedDtc && (
+        <DtcDetailSheet
+          dtc={selectedDtc}
+          freezeFrame={s.freezeFrame}
+          onClose={() => setSelectedDtc(null)}
+          onLoadFreezeFrame={s.link === 'ready' ? () => void obd.loadFreezeFrame() : undefined}
+          loadingFreezeFrame={s.freezeFrameState === 'scanning'}
+        />
+      )}
 
       {sheet === 'report' && (
         <ReportSheet
@@ -150,24 +161,6 @@ export const App: React.FC = () => {
           initialDriveRecord={reportDriveRecord}
           onClose={closeSheet}
         />
-      )}
-
-      {sheet === 'records' && (
-        <RecordsSheet
-          vehicle={s.vehicle}
-          activeSamples={obd.recorderSamples}
-          logs={s.logs}
-          onClose={closeSheet}
-          onBuildReport={(rec) => {
-            setReportDriveRecord(rec || null);
-            setSheet('report');
-          }}
-          onOpenBackup={() => setSheet('backup')}
-        />
-      )}
-
-      {sheet === 'backup' && (
-        <BackupSheet onClose={closeSheet} />
       )}
     </div>
   );

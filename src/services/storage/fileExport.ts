@@ -60,7 +60,7 @@ export async function shareOrSaveTextFile(
             };
           }
         } catch (shareErr: any) {
-          // If the user cancelled or dismissed the Android share sheet, the file was still saved!
+          // If the user canceled or dismissed the Android share sheet, the file was still saved!
           console.log('Share dialog closed or dismissed:', shareErr?.message);
           if (savedToDocuments) {
             return { success: true, message: `Saved to Documents/${filename}` };
@@ -183,8 +183,8 @@ export async function shareOrSavePdfFile(
             };
           }
         } catch (shareErr: any) {
-          // If the user cancelled or dismissed the Android share sheet, the file was still saved!
-          console.log('PDF share closed or cancelled:', shareErr?.message);
+          // If the user canceled or dismissed the Android share sheet, the file was still saved!
+          console.log('PDF share closed or canceled:', shareErr?.message);
           if (savedToDocuments) {
             return { success: true, message: `PDF saved to Documents/${filename}` };
           }

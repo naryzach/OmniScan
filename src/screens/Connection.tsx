@@ -47,9 +47,9 @@ export const ConnectOptions: React.FC<{ snapshot: ObdSnapshot; onStarted?: () =>
   return (
     <div className="space-y-4">
       {error && (
-        <Card tone="bad" className="text-sm text-red-100">
+        <Card tone="bad" className="text-sm text-bad">
           <div className="font-semibold">Could not connect</div>
-          <div className="mt-1 text-red-200/90">{error}</div>
+          <div className="mt-1 text-bad">{error}</div>
         </Card>
       )}
 
@@ -84,7 +84,7 @@ export const ConnectOptions: React.FC<{ snapshot: ObdSnapshot; onStarted?: () =>
                       DeviceStorage.removeDevice(d.deviceId);
                       setSaved(DeviceStorage.getSavedDevices());
                     }}
-                    className="p-2 text-slate-500 hover:text-red-300"
+                    className="p-2 text-sub hover:text-bad"
                   >
                     <Trash2 className="h-4 w-4" />
                   </span>
@@ -97,19 +97,19 @@ export const ConnectOptions: React.FC<{ snapshot: ObdSnapshot; onStarted?: () =>
 
       <div>
         <SectionTitle>Quick start</SectionTitle>
-        <Card className="space-y-2 text-sm text-slate-300">
-          <p><span className="font-semibold text-white">1.</span> Plug the adapter into the OBD-II port under the dashboard.</p>
-          <p><span className="font-semibold text-white">2.</span> Turn the ignition on (the engine can stay off) or start the car.</p>
-          <p><span className="font-semibold text-white">3.</span> Tap the button above and pick your adapter. OmniScan finds the car by itself, even if you start it later.</p>
+        <Card className="space-y-2 text-sm text-ink2">
+          <p><span className="font-semibold text-ink">1.</span> Plug the adapter into the OBD-II port under the dashboard.</p>
+          <p><span className="font-semibold text-ink">2.</span> Turn the ignition on (the engine can stay off) or start the car.</p>
+          <p><span className="font-semibold text-ink">3.</span> Tap the button above and pick your adapter. OmniScan finds the car by itself, even if you start it later.</p>
         </Card>
       </div>
 
-      <button onClick={() => setShowHelp(v => !v)} className="flex w-full items-center gap-2 px-1 text-sm font-medium text-slate-400">
+      <button onClick={() => setShowHelp(v => !v)} className="flex w-full items-center gap-2 px-1 text-sm font-medium text-sub">
         <Info className="h-4 w-4" /> Which adapters work?
         <ChevronDown className={cn('ml-auto h-4 w-4 transition-transform', showHelp && 'rotate-180')} />
       </button>
       {showHelp && (
-        <Card className="space-y-2 text-sm text-slate-300 animate-fade-in">
+        <Card className="space-y-2 text-sm text-ink2 animate-fade-in">
           <p>Bluetooth LE (4.0+) ELM327 adapters: FIXD, Veepeak OBDCheck BLE, Vgate iCar Pro BLE, vLinker, OBDLink CX, Carista, LELink and similar.</p>
           <p>Classic-Bluetooth-only ELM327 clones (the cheapest ones that pair in Android settings, such as many BAFX models) cannot be used by an Android app in this build. USB and serial adapters work in desktop Chrome or Edge.</p>
         </Card>
@@ -139,15 +139,15 @@ const DemoPicker: React.FC<{ onStart: (scenarioId: string, ignition: Ignition) =
           <button
             key={s.id}
             onClick={() => setScenario(s.id)}
-            className={cn('w-full rounded-xl border px-3 py-2 text-left', scenario === s.id ? 'border-cyan-500/60 bg-cyan-500/10' : 'border-slate-800 bg-slate-900/60')}
+            className={cn('w-full rounded-xl border px-3 py-2 text-left', scenario === s.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface')}
           >
-            <div className="text-sm font-semibold text-white">{s.vehicle.year} {s.vehicle.make} {s.vehicle.model}</div>
-            <div className="text-xs text-slate-400">{s.initialDtcs.length === 0 ? 'No faults' : s.initialDtcs.map(d => d.code).join(', ')}</div>
+            <div className="text-sm font-semibold text-ink">{s.vehicle.year} {s.vehicle.make} {s.vehicle.model}</div>
+            <div className="text-xs text-sub">{s.initialDtcs.length === 0 ? 'No faults' : s.initialDtcs.map(d => d.code).join(', ')}</div>
           </button>
         ))}
       </div>
       <div>
-        <div className="mb-1 text-xs font-medium text-slate-400">Start with the car…</div>
+        <div className="mb-1 text-xs font-medium text-sub">Start with the car…</div>
         <Segmented<Ignition>
           value={ignition}
           onChange={setIgnition}
@@ -184,12 +184,12 @@ export const ConnectionDetails: React.FC<{ snapshot: ObdSnapshot; onDisconnect: 
       <ListGroup>
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-4 px-4 py-3 text-sm">
-            <span className="text-slate-400">{k}</span>
-            <span className="min-w-0 truncate font-medium text-slate-100">{v}</span>
+            <span className="text-sub">{k}</span>
+            <span className="min-w-0 truncate font-medium text-ink">{v}</span>
           </div>
         ))}
       </ListGroup>
-      {s.link === 'reconnecting' && <Card tone="warn" className="text-sm text-amber-100">{s.linkMessage}</Card>}
+      {s.link === 'reconnecting' && <Card tone="warn" className="text-sm text-warn">{s.linkMessage}</Card>}
       {s.demo && <DemoControls snapshot={s} />}
       <div className="space-y-2">
         {bluetoothSupported() && (
@@ -216,8 +216,8 @@ export const DemoControls: React.FC<{ snapshot: ObdSnapshot }> = ({ snapshot }) 
           options={[{ id: 'off', label: 'Off' }, { id: 'on', label: 'Ignition on' }, { id: 'running', label: 'Running' }]}
         />
         <div>
-          <div className="mb-1 flex justify-between text-xs text-slate-400"><span>Throttle</span><span>{d.throttle}%</span></div>
-          <input type="range" min={0} max={100} value={d.throttle} onChange={e => obd.demoThrottle(Number(e.target.value))} className="w-full accent-cyan-400" aria-label="Throttle" />
+          <div className="mb-1 flex justify-between text-xs text-sub"><span>Throttle</span><span>{d.throttle}%</span></div>
+          <input type="range" min={0} max={100} value={d.throttle} onChange={e => obd.demoThrottle(Number(e.target.value))} className="w-full accent-accent" aria-label="Throttle" />
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => obd.demoFault('vacuum_leak')}>Add lean code</Button>

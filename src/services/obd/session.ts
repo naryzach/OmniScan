@@ -21,6 +21,8 @@ export interface DtcScan {
   pending: DTC[];
   permanent: DTC[];
   ok: boolean;
+  /** Every code request got a definite answer (data or NO DATA); false if one timed out or errored. */
+  complete?: boolean;
   error?: string;
 }
 
@@ -233,7 +235,7 @@ export class ObdSession {
     }
   }
 
-  // ---- adapter initialisation ---------------------------------------------------------------
+  // ---- adapter initialization ---------------------------------------------------------------
 
   private async at(cmd: string, timeoutMs = 1500): Promise<ElmReply | null> {
     try {
@@ -608,6 +610,9 @@ export class ObdSession {
 
     const perm = await this.ask('0A', 6000);
     if (perm?.hasData) out.permanent = parseDTCResponse(perm.lines, 'permanent', hint);
+
+    const definite = (r: typeof pending) => !!r && (r.hasData || r.flags.has('noData') || !r.busFailure);
+    out.complete = definite(pending) && definite(perm);
     return out;
   }
 

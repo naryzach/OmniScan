@@ -1,17 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { BackgroundMode } from '@anuradev/capacitor-background-mode';
 
-export interface DriveTelemetrySummary {
-  rpm: number;
-  speedMph: number;
-  coolantTempF: number;
-  sampleCount: number;
-}
-
 class BackgroundDriveService {
   private isActive = false;
   private isEnabledByUser = true;
-  private lastNotificationUpdate = 0;
 
   constructor() {
     try {
@@ -77,10 +69,10 @@ class BackgroundDriveService {
 
       // 2. Enable native foreground service and prevent Android webview timer throttling
       await BackgroundMode.enable({
-        title: 'OmniScan is recording',
-        text: 'Recording the drive while the screen is off',
-        subText: 'Connected to your car',
-        color: '06B6D4',
+        // replaced within seconds by the car's details (state/statusNotification.ts)
+        title: 'OmniScan',
+        text: 'Connected to your adapter',
+        color: '0B5CAD',
         silent: true,
         disableWebViewOptimization: true,
         allowClose: false
@@ -92,35 +84,11 @@ class BackgroundDriveService {
       } catch {}
 
       this.isActive = true;
-      this.lastNotificationUpdate = Date.now();
       return true;
     } catch (err) {
       console.error('Failed to enable Background Drive Mode:', err);
       this.isActive = false;
       return false;
-    }
-  }
-
-  /**
-   * Throttled update to the persistent Android status bar notification
-   * Displays real-time live telemetry during the driven test
-   */
-  public async updateLiveStats(stats: DriveTelemetrySummary) {
-    if (!this.isActive || !this.isSupported()) return;
-
-    const now = Date.now();
-    // Throttle notification updates to once every 1.5 seconds to avoid Android OS notification spam
-    if (now - this.lastNotificationUpdate < 1500) return;
-    this.lastNotificationUpdate = now;
-
-    try {
-      await BackgroundMode.updateNotification({
-        title: `OmniScan · ${stats.speedMph} mph`,
-        text: `${stats.rpm} RPM • ${stats.coolantTempF}°F • ${stats.sampleCount} Samples Logged`,
-        subText: 'Recording the drive'
-      });
-    } catch (err) {
-      // Non-critical if notification update drops a frame
     }
   }
 

@@ -133,13 +133,13 @@ export function bluetoothSupported(): boolean {
   return Capacitor.isNativePlatform() || (typeof navigator !== 'undefined' && 'bluetooth' in navigator);
 }
 
-/** Shows the system device picker. Returns null if the user cancelled. */
+/** Shows the system device picker. Returns null if the user canceled. */
 export async function pickBleDevice(): Promise<PickedDevice | null> {
   cancelPendingBleConnect();
   if (Capacitor.isNativePlatform()) {
     await ensureBluetoothReady();
     try {
-      // Bypass BleClient's serial queue so the native picker opens immediately even if an auto-reconnect was just cancelled.
+      // Bypass BleClient's serial queue so the native picker opens immediately even if an auto-reconnect was just canceled.
       const device = await BluetoothLe.requestDevice({ optionalServices: OBD_BLE_SERVICES });
       if (!device?.deviceId) return null;
       return { deviceId: device.deviceId, name: device.name || 'OBD-II Adapter' };
@@ -181,9 +181,9 @@ export class BleTransport implements ObdTransport {
   }
 
   private async openNative(myGen: number) {
-    const cancelled = () => myGen !== connectGen || this.userClosed;
+    const canceled = () => myGen !== connectGen || this.userClosed;
     await ensureBluetoothReady();
-    if (cancelled()) throw new Error('Connection cancelled');
+    if (canceled()) throw new Error('Connection canceled');
 
     const onDisconnect = () => {
       if (this.userClosed) return;
@@ -193,7 +193,7 @@ export class BleTransport implements ObdTransport {
 
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (cancelled()) throw new Error('Connection cancelled');
+      if (canceled()) throw new Error('Connection canceled');
       activeConnectingDeviceId = this.deviceId;
       try {
         await BleClient.connect(this.deviceId, onDisconnect, { timeout: 10000 });
@@ -202,9 +202,9 @@ export class BleTransport implements ObdTransport {
       } catch (err) {
         lastErr = err;
         if (activeConnectingDeviceId === this.deviceId) activeConnectingDeviceId = null;
-        if (cancelled()) {
+        if (canceled()) {
           void BluetoothLe.disconnect({ deviceId: this.deviceId }).catch(() => {});
-          throw new Error('Connection cancelled');
+          throw new Error('Connection canceled');
         }
         try { await BluetoothLe.disconnect({ deviceId: this.deviceId }); } catch { /* ignore */ }
         await sleep(600); // Android often fails the first GATT attempt (status 133)
@@ -212,16 +212,16 @@ export class BleTransport implements ObdTransport {
         if (activeConnectingDeviceId === this.deviceId) activeConnectingDeviceId = null;
       }
     }
-    if (cancelled()) {
+    if (canceled()) {
       void BluetoothLe.disconnect({ deviceId: this.deviceId }).catch(() => {});
-      throw new Error('Connection cancelled');
+      throw new Error('Connection canceled');
     }
     if (lastErr) throw new Error(`Could not connect to ${this.deviceName}. Is it plugged in and in range?`);
 
     const services = (await BleClient.getServices(this.deviceId)) as unknown as GattService[];
-    if (cancelled()) {
+    if (canceled()) {
       void BluetoothLe.disconnect({ deviceId: this.deviceId }).catch(() => {});
-      throw new Error('Connection cancelled');
+      throw new Error('Connection canceled');
     }
     const choice = chooseGattBridge(services);
     if (!choice) {

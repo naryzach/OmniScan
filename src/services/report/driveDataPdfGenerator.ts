@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { DriveRecord, TelemetrySample } from '../storage/sessionStorage';
+import type { EventMarkerLine } from '../events/eventExport';
 import {
   analyzeDriveTelemetry,
   ChartAnnotation,
@@ -118,7 +119,7 @@ function computeBounds(values: number[], fixedMin?: number, fixedMax?: number): 
  * annotated vector time-series graphs, DTC root-cause telemetry correlations,
  * sensor statistics, explained chronological checkpoints, and a Drive Impression summary.
  */
-export function generateDriveDataPdf(record: DriveRecord): jsPDF {
+export function generateDriveDataPdf(record: DriveRecord, markers: EventMarkerLine[] = []): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -283,8 +284,8 @@ export function generateDriveDataPdf(record: DriveRecord): jsPDF {
   const battSub = record.stats.minBatteryVolts && record.stats.maxBatteryVolts
     ? `Range ${record.stats.minBatteryVolts.toFixed(1)}-${record.stats.maxBatteryVolts.toFixed(1)}V`
     : 'Average voltage';
-  const eventsTotal = (record.stats.hardBrakingCount ?? 0) + (record.stats.rapidAccelCount ?? 0);
-  const eventsSub = `${record.stats.hardBrakingCount ?? 0} stops · ${record.stats.rapidAccelCount ?? 0} accels`;
+  const eventsTotal = metrics.hardStops + metrics.rapidAccels;
+  const eventsSub = `${metrics.hardStops} stops · ${metrics.rapidAccels} accels`;
 
   const kpis: { label: string; value: string; sub: string; accent: RGB; status: SeverityLevel }[] = [
     { label: 'DISTANCE', value: distVal, sub: record.durationFormatted, accent: { r: 2, g: 132, b: 199 }, status: 'ok' },
@@ -353,6 +354,31 @@ export function generateDriveDataPdf(record: DriveRecord): jsPDF {
   doc.setLineWidth(0.2);
 
   y += cardH * 2 + cardGap + 5.5;
+
+  // ---- Events the driver marked ------------------------------------------------------------
+  if (markers.length > 0) {
+    ensureSpace(14);
+    drawSectionHeading(`MARKED BY THE DRIVER (${markers.length})`);
+    for (const [number, m] of markers.entries()) {
+      const facts = [
+        m.coolantTempF !== undefined ? `coolant ${Math.round(m.coolantTempF)} °F` : '',
+        m.speedMph !== undefined ? `${Math.round(m.speedMph)} mph` : '',
+      ].filter(Boolean).join(', ');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      const lines: string[] = doc.splitTextToSize(facts ? `${m.text}  (${facts})` : m.text, contentWidth - 32);
+      ensureSpace(lines.length * 3.4 + 1.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(180, 83, 9);
+      doc.text(`${number + 1}.  ${new Date(m.timestamp).toLocaleTimeString()}`, margin, y + 1);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(30, 41, 59);
+      doc.text(lines, margin + 30, y + 1);
+      y += lines.length * 3.4 + 1.5;
+    }
+    y += 3;
+  }
 
   // ---- 3. Speed Distribution Bar -----------------------------------------------------------
   if (samples.length > 0) {
@@ -623,6 +649,22 @@ export function generateDriveDataPdf(record: DriveRecord): jsPDF {
         doc.circle(worstPoint.x, worstPoint.y, 1.3, 'FD');
       }
     }
+
+    // ---- The driver's marks, numbered as in the list ---------------------------------------
+    markers.forEach((m, i) => {
+      const found = samples.findIndex(s => s.timestamp >= m.timestamp);
+      const at = found < 0 ? samples.length - 1 : found;
+      const mx = plotX + (samples.length > 1 ? at / (samples.length - 1) : 0) * plotW;
+      doc.setDrawColor(180, 83, 9);
+      doc.setLineWidth(0.3);
+      doc.line(mx, plotY + 2.6, mx, plotY + plotH);
+      doc.setFillColor(180, 83, 9);
+      doc.circle(mx, plotY + 1.6, 1.6, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.8);
+      doc.setTextColor(255, 255, 255);
+      doc.text(String(i + 1), mx, plotY + 2.25, { align: 'center' });
+    });
 
     // ---- Draw Smart Collision-Free Graph Callout Annotations -------------------------------
     const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];

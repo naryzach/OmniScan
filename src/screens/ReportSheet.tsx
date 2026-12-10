@@ -1,14 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
   FileDown, Share2, Copy, ShieldCheck, ShieldAlert, SlidersHorizontal,
-  Check, Car, Activity, Wrench, FileText, CheckCircle2, AlertCircle, ChevronDown, AlertTriangle
+  Check, Car, Activity, Wrench, FileText, CheckCircle2, AlertCircle, AlertTriangle
 } from 'lucide-react';
 import { VehicleProfile, VehicleTelemetry, DTC, ReadinessMonitor, FreezeFrameData } from '../types/obd';
 import { DriveRecord, SessionStorage } from '../services/storage/sessionStorage';
 import { shareOrSaveTextFile, shareOrSavePdfFile } from '../services/storage/fileExport';
 import { generateDiagnosticPdf, ReportSectionsConfig } from '../services/report/pdfGenerator';
-import { Button, Card, Chip, EmptyState, ListGroup, SectionTitle, Segmented, Sheet } from '../ui/primitives';
-import { smogVerdict, vehicleName } from '../ui/format';
+import { Button, Card, Chip, Dropdown, EmptyState, ListGroup, SectionTitle, Segmented, Sheet } from '../ui/primitives';
+import { driveTitle, smogVerdict, vehicleName } from '../ui/format';
+import { carReadingsFor, Readings } from '../ui/useCarReadings';
+import { distanceLine } from '../services/report/reportReadings';
 import { obd } from '../state/obdController';
 import { cn } from '../utils/cn';
 
@@ -84,13 +86,14 @@ function generatePlainTextReport(p: {
   monitors: ReadinessMonitor[];
   freezeFrame: FreezeFrameData | null;
   driveRecord?: DriveRecord | null;
+  readings?: Readings;
   sections: ReportSectionsConfig;
   template: ReportTemplate;
   inspectorName?: string;
   facilityName?: string;
   notes?: string;
 }): string {
-  const { vehicle, telemetry, dtcs, monitors, freezeFrame, driveRecord, sections, template, inspectorName, facilityName, notes } = p;
+  const { vehicle, telemetry, dtcs, monitors, freezeFrame, driveRecord, readings, sections, template, inspectorName, facilityName, notes } = p;
   const line = '='.repeat(58);
   const title = template === 'smog' ? 'EMISSIONS & SMOG PRE-CHECK REPORT' :
     template === 'drive' ? 'ROAD TEST & DRIVE CYCLE REPORT' :
@@ -114,10 +117,12 @@ function generatePlainTextReport(p: {
     const totalCodes = dtcs.length || driveRecord?.dtcCount || 0;
     r += `DIAGNOSTIC STATUS\n`;
     r += `  Check engine light (MIL): ${!isMilRecorded ? 'Not recorded' : isMil ? 'ACTIVE (FAULT ON)' : 'OFF (NORMAL)'}\n`;
-    const milDistStr = driveRecord?.distanceWithMILMiles !== undefined ? `${driveRecord.distanceWithMILMiles} miles` : telemetry.distanceWithMILMiles > 0 ? `${telemetry.distanceWithMILMiles} miles` : driveRecord ? 'Not recorded' : '0 miles';
-    const clearDistStr = driveRecord?.distanceSinceClearMiles !== undefined ? `${driveRecord.distanceSinceClearMiles} miles` : telemetry.distanceSinceClearMiles > 0 ? `${telemetry.distanceSinceClearMiles} miles` : driveRecord ? 'Not recorded' : '0 miles';
-    r += `  Distance with MIL: ${milDistStr}\n`;
-    r += `  Distance since codes cleared: ${clearDistStr}\n`;
+    const milDist = distanceLine('0121', driveRecord, telemetry.distanceWithMILMiles, driveRecord?.distanceWithMILMiles, readings);
+    const clearDist = distanceLine('0131', driveRecord, telemetry.distanceSinceClearMiles, driveRecord?.distanceSinceClearMiles, readings);
+    if (milDist !== null) r += `  Distance with MIL: ${milDist}
+`;
+    if (clearDist !== null) r += `  Distance since codes cleared: ${clearDist}
+`;
     r += `  Active trouble codes: ${driveRecord && driveRecord.dtcs === undefined && driveRecord.dtcCount > 0 ? `${driveRecord.dtcCount} (details not recorded)` : totalCodes}\n\n`;
   }
 
@@ -174,7 +179,8 @@ function generatePlainTextReport(p: {
     r += `  Battery: ${telemetry.batteryVoltage.toFixed(1)} V | Engine Speed: ${telemetry.rpm} RPM\n`;
     r += `  Coolant: ${telemetry.coolantTempF}°F | Vehicle Speed: ${telemetry.speedMph} mph\n`;
     r += `  Engine Load: ${telemetry.engineLoadPct}% | Throttle Pos: ${telemetry.throttlePosPct}%\n`;
-    r += `  Intake Air: ${telemetry.intakeAirTempF}°F | MAF: ${telemetry.mafGramsSec} g/s\n\n`;
+    const maf = !readings || readings.has('0110') ? ` | MAF: ${telemetry.mafGramsSec} g/s` : readings.hide ? '' : ' | MAF: not sent by this car';
+    r += `  Intake Air: ${telemetry.intakeAirTempF}°F${maf}\n\n`;
   }
 
   if (sections.notes !== false && (notes?.trim() || inspectorName?.trim() || facilityName?.trim())) {
@@ -215,6 +221,11 @@ export const ReportSheet: React.FC<Props> = props => {
   const activeTelemetry: VehicleTelemetry = useMemo(() => {
     if (activeDriveRecord) {
       const isMil = activeDriveRecord.milActive ?? (typeof telemetry.milActive === 'boolean' ? telemetry.milActive : false);
+      // the drive's own typical values, not whatever the car reads now (nothing, when parked)
+      const typical = (key: 'intakeAirTempF' | 'mafGramsSec' | 'throttlePosPct') => {
+        const values = activeDriveRecord.samples.map(x => x[key]).filter(v => v);
+        return values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length) : 0;
+      };
       return {
         ...telemetry,
         rpm: activeDriveRecord.stats.peakRpm,
@@ -222,6 +233,9 @@ export const ReportSheet: React.FC<Props> = props => {
         coolantTempF: activeDriveRecord.stats.maxCoolantF,
         batteryVoltage: activeDriveRecord.stats.avgBatteryVolts,
         engineLoadPct: activeDriveRecord.stats.avgEngineLoadPct,
+        throttlePosPct: typical('throttlePosPct'),
+        intakeAirTempF: typical('intakeAirTempF'),
+        mafGramsSec: typical('mafGramsSec'),
         milActive: isMil,
         distanceWithMILMiles: activeDriveRecord.distanceWithMILMiles ?? telemetry.distanceWithMILMiles,
         distanceSinceClearMiles: activeDriveRecord.distanceSinceClearMiles ?? telemetry.distanceSinceClearMiles,
@@ -279,6 +293,7 @@ export const ReportSheet: React.FC<Props> = props => {
     facilityName: facilityName.trim() || undefined,
     customNotes: customNotes.trim() || undefined,
     driveRecord: activeDriveRecord ?? undefined,
+    readings: carReadingsFor(activeVehicle.vin, activeDriveRecord),
     sections,
   });
 
@@ -304,6 +319,7 @@ export const ReportSheet: React.FC<Props> = props => {
       monitors: activeMonitors,
       freezeFrame: activeFreezeFrame,
       driveRecord: activeDriveRecord,
+      readings: carReadingsFor(activeVehicle.vin, activeDriveRecord),
       sections,
       template,
       inspectorName: inspectorName.trim(),
@@ -328,6 +344,7 @@ export const ReportSheet: React.FC<Props> = props => {
         monitors: activeMonitors,
         freezeFrame: activeFreezeFrame,
         driveRecord: activeDriveRecord,
+        readings: carReadingsFor(activeVehicle.vin, activeDriveRecord),
         sections,
         template,
         inspectorName: inspectorName.trim(),
@@ -346,7 +363,7 @@ export const ReportSheet: React.FC<Props> = props => {
     { key: 'status', label: 'Diagnostic Status', icon: <Activity className="h-3.5 w-3.5" /> },
     { key: 'driveStats', label: 'Drive Summary', icon: <Activity className="h-3.5 w-3.5" /> },
     { key: 'dtcs', label: 'Trouble Codes', icon: <AlertCircle className="h-3.5 w-3.5" /> },
-    { key: 'monitors', label: 'Emissions Readiness', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
+    { key: 'monitors', label: 'Readiness', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
     { key: 'freezeFrame', label: 'Freeze Frame', icon: <FileText className="h-3.5 w-3.5" /> },
     { key: 'telemetry', label: 'Sensor Snapshot', icon: <SlidersHorizontal className="h-3.5 w-3.5" /> },
     { key: 'notes', label: 'Technician Notes', icon: <Wrench className="h-3.5 w-3.5" /> },
@@ -375,27 +392,20 @@ export const ReportSheet: React.FC<Props> = props => {
         {savedRecords.length > 0 && (
           <div>
             <SectionTitle>Data source</SectionTitle>
-            <div className="relative">
-              <select
-                aria-label="Select report data source"
-                value={selectedRecordId}
-                onChange={e => {
-                  setSelectedRecordId(e.target.value);
-                  if (e.target.value !== 'live') {
-                    setSections(prev => ({ ...prev, driveStats: true }));
-                  }
-                }}
-                className="w-full rounded-xl border border-slate-800 bg-slate-900/90 py-2.5 px-3 text-sm font-medium text-white appearance-none focus:border-cyan-500 focus:outline-none"
-              >
-                <option value="live">⚡ Current Live Session Snapshot</option>
-                {savedRecords.map(r => (
-                  <option key={r.id} value={r.id}>
-                    📁 Saved Drive: {r.dateFormatted} ({r.durationFormatted}, {r.sampleCount} pts)
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-3 h-4 w-4 text-slate-400" />
-            </div>
+            <Dropdown
+              label="Select report data source"
+              value={selectedRecordId}
+              onChange={id => {
+                setSelectedRecordId(id);
+                if (id !== 'live') {
+                  setSections(prev => ({ ...prev, driveStats: true }));
+                }
+              }}
+              options={[
+                { id: 'live', label: 'Live readings now' },
+                ...savedRecords.map(r => ({ id: r.id, label: `${driveTitle(r.startTime)} · ${r.durationFormatted}` })),
+              ]}
+            />
           </div>
         )}
 
@@ -415,34 +425,26 @@ export const ReportSheet: React.FC<Props> = props => {
             {/* Template Presets */}
             <div>
               <SectionTitle>Report template</SectionTitle>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                {[
+              <Dropdown<ReportTemplate>
+                label="Report template"
+                value={template}
+                onChange={applyTemplate}
+                options={[
                   { id: 'full', label: 'Full Dossier' },
                   { id: 'smog', label: 'Smog Pre-Check' },
                   { id: 'drive', label: 'Drive Cycle' },
                   { id: 'inspection', label: 'Inspection' },
-                ].map(t => (
-                  <button
-                    key={t.id}
-                    onClick={() => applyTemplate(t.id as ReportTemplate)}
-                    className={cn(
-                      'rounded-xl border py-2 px-2.5 text-center text-xs font-semibold transition-colors',
-                      template === t.id
-                        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
-                        : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-200'
-                    )}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
+                  // shown once the sections have been changed by hand
+                  ...(template === 'custom' ? [{ id: 'custom' as const, label: 'Custom' }] : []),
+                ]}
+              />
             </div>
 
             {/* Included Sections Toggles */}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <SectionTitle className="mb-0">Sections to include</SectionTitle>
-                <span className="text-xs text-slate-500">
+                <span className="text-xs text-sub">
                   {Object.values(sections).filter(Boolean).length} of {SECTION_LABELS.length} selected
                 </span>
               </div>
@@ -456,15 +458,15 @@ export const ReportSheet: React.FC<Props> = props => {
                       className={cn(
                         'flex items-center justify-between rounded-xl border p-2.5 text-left text-xs transition-colors',
                         active
-                          ? 'border-cyan-500/30 bg-slate-900 text-slate-100'
-                          : 'border-slate-800/80 bg-slate-950/60 text-slate-500'
+                          ? 'border-accent/30 bg-surface text-ink'
+                          : 'border-line bg-surface2/60 text-sub'
                       )}
                     >
                       <div className="flex items-center gap-2 truncate">
-                        <span className={active ? 'text-cyan-400' : 'text-slate-600'}>{s.icon}</span>
+                        <span className={active ? 'text-accent' : 'text-faint'}>{s.icon}</span>
                         <span className="font-medium truncate">{s.label}</span>
                       </div>
-                      <span className={cn('h-4 w-4 rounded-md border flex items-center justify-center shrink-0 ml-1', active ? 'border-cyan-500 bg-cyan-500/20 text-cyan-300' : 'border-slate-700 bg-transparent')}>
+                      <span className={cn('h-4 w-4 rounded-md border flex items-center justify-center shrink-0 ml-1', active ? 'border-accent/40 bg-accent/20 text-accent' : 'border-line bg-transparent')}>
                         {active && <Check className="h-3 w-3" />}
                       </span>
                     </button>
@@ -480,34 +482,34 @@ export const ReportSheet: React.FC<Props> = props => {
                 <Card className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1">Inspector / Technician</label>
+                      <label className="block text-[11px] font-medium text-sub mb-1">Inspector / Technician</label>
                       <input
                         type="text"
                         value={inspectorName}
                         onChange={e => setInspectorName(e.target.value)}
                         placeholder="e.g. Master Tech J. Smith"
-                        className="w-full rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1">Facility / Shop / RO#</label>
+                      <label className="block text-[11px] font-medium text-sub mb-1">Facility / Shop / RO#</label>
                       <input
                         type="text"
                         value={facilityName}
                         onChange={e => setFacilityName(e.target.value)}
                         placeholder="e.g. SpeedLab Diagnostics #4092"
-                        className="w-full rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-400 mb-1">Inspection Findings & Recommendations</label>
+                    <label className="block text-[11px] font-medium text-sub mb-1">Inspection Findings & Recommendations</label>
                     <textarea
                       rows={3}
                       value={customNotes}
                       onChange={e => setCustomNotes(e.target.value)}
                       placeholder="Add observations, road test results, repair recommendations, or warranty notes..."
-                      className="w-full rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-surface2/80 p-3 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                     />
                   </div>
                 </Card>
@@ -522,7 +524,7 @@ export const ReportSheet: React.FC<Props> = props => {
             {/* Vehicle Section */}
             {sections.vehicle !== false && (
               <Card className="space-y-1.5 text-xs">
-                <div className="font-semibold text-cyan-400 uppercase tracking-wider text-[11px] mb-1">Vehicle Identification</div>
+                <div className="font-semibold text-accent uppercase tracking-wider text-[11px] mb-1">Vehicle Identification</div>
                 <Row k="Vehicle" v={name || 'Generic OBD-II'} />
                 <Row k="VIN" v={activeVehicle.vin || 'Not reported'} mono />
                 {activeVehicle.engine && <Row k="Engine" v={activeVehicle.engine} />}
@@ -537,21 +539,21 @@ export const ReportSheet: React.FC<Props> = props => {
                 className="flex items-center gap-3"
               >
                 {activeDriveRecord && activeDriveRecord.milActive === undefined ? (
-                  <AlertTriangle className="h-6 w-6 text-slate-400" />
+                  <AlertTriangle className="h-6 w-6 text-sub" />
                 ) : activeTelemetry.milActive ? (
-                  <ShieldAlert className="h-6 w-6 text-red-300" />
+                  <ShieldAlert className="h-6 w-6 text-bad" />
                 ) : (
-                  <ShieldCheck className="h-6 w-6 text-emerald-300" />
+                  <ShieldCheck className="h-6 w-6 text-ok" />
                 )}
                 <div>
-                  <div className="font-semibold text-white">
+                  <div className="font-semibold text-ink">
                     Check engine light {activeDriveRecord && activeDriveRecord.milActive === undefined ? 'not recorded' : activeTelemetry.milActive ? 'is ON' : 'is off'}
                   </div>
-                  <div className="text-xs text-slate-300">
+                  <div className="text-xs text-ink2">
                     {activeDriveRecord && activeDriveRecord.dtcs === undefined && activeDriveRecord.dtcCount > 0
                       ? `${activeDriveRecord.dtcCount} trouble codes (details not recorded)`
                       : `${activeDtcs.length} trouble code${activeDtcs.length === 1 ? '' : 's'}`}
-                    {activeDriveRecord?.distanceSinceClearMiles !== undefined
+                    {!carReadingsFor(activeVehicle.vin, activeDriveRecord).has('0131') ? '' : activeDriveRecord?.distanceSinceClearMiles !== undefined
                       ? ` · ${activeDriveRecord.distanceSinceClearMiles} mi since cleared`
                       : activeTelemetry.distanceSinceClearMiles > 0
                       ? ` · ${activeTelemetry.distanceSinceClearMiles} mi since cleared`
@@ -564,22 +566,22 @@ export const ReportSheet: React.FC<Props> = props => {
             {/* Drive Cycle Summary */}
             {sections.driveStats !== false && activeDriveRecord && (
               <Card className="space-y-2 text-xs">
-                <div className="font-semibold text-cyan-400 uppercase tracking-wider text-[11px]">Drive Cycle Summary</div>
+                <div className="font-semibold text-accent uppercase tracking-wider text-[11px]">Drive Cycle Summary</div>
                 <div className="grid grid-cols-3 gap-2 py-1 text-center">
-                  <div className="rounded-lg bg-slate-950/70 p-2">
-                    <div className="text-[10px] text-slate-400">Peak RPM</div>
-                    <div className="font-bold text-white text-sm">{activeDriveRecord.stats.peakRpm}</div>
+                  <div className="rounded-lg bg-surface2/70 p-2">
+                    <div className="text-[10px] text-sub">Peak RPM</div>
+                    <div className="font-bold text-ink text-sm">{activeDriveRecord.stats.peakRpm}</div>
                   </div>
-                  <div className="rounded-lg bg-slate-950/70 p-2">
-                    <div className="text-[10px] text-slate-400">Top Speed</div>
-                    <div className="font-bold text-white text-sm">{activeDriveRecord.stats.topSpeedMph} mph</div>
+                  <div className="rounded-lg bg-surface2/70 p-2">
+                    <div className="text-[10px] text-sub">Top Speed</div>
+                    <div className="font-bold text-ink text-sm">{activeDriveRecord.stats.topSpeedMph} mph</div>
                   </div>
-                  <div className="rounded-lg bg-slate-950/70 p-2">
-                    <div className="text-[10px] text-slate-400">Max Coolant</div>
-                    <div className="font-bold text-white text-sm">{activeDriveRecord.stats.maxCoolantF}°F</div>
+                  <div className="rounded-lg bg-surface2/70 p-2">
+                    <div className="text-[10px] text-sub">Max Coolant</div>
+                    <div className="font-bold text-ink text-sm">{activeDriveRecord.stats.maxCoolantF}°F</div>
                   </div>
                 </div>
-                <div className="text-slate-400 text-[11px] pt-1">
+                <div className="text-sub text-[11px] pt-1">
                   Recorded: {activeDriveRecord.dateFormatted} · Duration: {activeDriveRecord.durationFormatted} ({activeDriveRecord.sampleCount} pts)
                 </div>
               </Card>
@@ -590,7 +592,7 @@ export const ReportSheet: React.FC<Props> = props => {
               <div>
                 <SectionTitle>Trouble codes ({activeDtcs.length})</SectionTitle>
                 {activeDtcs.length === 0 ? (
-                  <Card className="text-xs text-emerald-300 border-emerald-500/20 bg-emerald-500/[0.04]">
+                  <Card className="text-xs text-ok border-ok/20 bg-ok/[0.04]">
                     ✓ Zero fault codes stored in powertrain memory.
                   </Card>
                 ) : (
@@ -598,13 +600,13 @@ export const ReportSheet: React.FC<Props> = props => {
                     {activeDtcs.map((d, idx) => (
                       <Card key={d.code + d.type + idx} className="space-y-1.5 p-3 text-xs">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-white">{d.code}</span>
+                          <span className="font-mono font-bold text-ink">{d.code}</span>
                           <Chip tone={d.severity === 'critical' ? 'bad' : d.severity === 'moderate' ? 'warn' : 'info'}>{d.severity}</Chip>
                           <Chip>{d.type === 'confirmed' ? 'stored' : d.type}</Chip>
                         </div>
-                        <div className="text-slate-200">{d.description}</div>
+                        <div className="text-ink">{d.description}</div>
                         {d.details && (
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-sub">
                             {d.details.safeToDrive ? 'Safe to drive' : 'Do not drive'} · Top cause: {d.details.possibleCauses[0]?.cause}
                           </div>
                         )}
@@ -619,14 +621,14 @@ export const ReportSheet: React.FC<Props> = props => {
             {sections.monitors !== false && (
               <div>
                 <SectionTitle>Emissions readiness</SectionTitle>
-                <Card tone={verdict.state === 'pass' ? 'ok' : verdict.state === 'fail' ? 'warn' : 'default'} className="mb-2 text-xs text-slate-200">
+                <Card tone={verdict.state === 'pass' ? 'ok' : verdict.state === 'fail' ? 'warn' : 'default'} className="mb-2 text-xs text-ink">
                   {verdict.title}
                 </Card>
                 {activeMonitors.length > 0 && (
                   <ListGroup>
                     {activeMonitors.map(m => (
                       <div key={m.id} className="flex items-center justify-between px-3 py-2 text-xs">
-                        <span className="text-slate-200">{m.name}</span>
+                        <span className="text-ink">{m.name}</span>
                         <Chip tone={m.status === 'ready' ? 'ok' : m.status === 'not_ready' ? 'warn' : 'default'}>
                           {m.status === 'ready' ? 'Ready' : m.status === 'not_ready' ? 'Not ready' : 'Not used'}
                         </Chip>
@@ -640,8 +642,8 @@ export const ReportSheet: React.FC<Props> = props => {
             {/* Freeze Frame */}
             {sections.freezeFrame !== false && activeFreezeFrame && (
               <Card className="space-y-1.5 text-xs">
-                <div className="font-semibold text-cyan-400 uppercase tracking-wider text-[11px]">Freeze Frame ({activeFreezeFrame.dtc})</div>
-                <div className="grid grid-cols-2 gap-2 text-slate-300 pt-1">
+                <div className="font-semibold text-accent uppercase tracking-wider text-[11px]">Freeze Frame ({activeFreezeFrame.dtc})</div>
+                <div className="grid grid-cols-2 gap-2 text-ink2 pt-1">
                   <div>RPM: {activeFreezeFrame.rpm}</div>
                   <div>Speed: {activeFreezeFrame.speed} mph</div>
                   <div>Coolant: {activeFreezeFrame.coolantTempF}°F</div>
@@ -653,8 +655,8 @@ export const ReportSheet: React.FC<Props> = props => {
             {/* Sensor Telemetry Snapshot */}
             {sections.telemetry !== false && (
               <Card className="space-y-1.5 text-xs">
-                <div className="font-semibold text-cyan-400 uppercase tracking-wider text-[11px]">Telemetry Snapshot</div>
-                <div className="grid grid-cols-2 gap-2 text-slate-300 pt-1">
+                <div className="font-semibold text-accent uppercase tracking-wider text-[11px]">Telemetry Snapshot</div>
+                <div className="grid grid-cols-2 gap-2 text-ink2 pt-1">
                   <div>Battery: {activeTelemetry.batteryVoltage.toFixed(1)} V</div>
                   <div>Engine Speed: {activeTelemetry.rpm} RPM</div>
                   <div>Coolant: {activeTelemetry.coolantTempF}°F</div>
@@ -665,11 +667,11 @@ export const ReportSheet: React.FC<Props> = props => {
 
             {/* Technician Notes Preview */}
             {sections.notes !== false && (customNotes || inspectorName || facilityName) && (
-              <Card className="space-y-1.5 text-xs border-cyan-500/30">
-                <div className="font-semibold text-cyan-400 uppercase tracking-wider text-[11px]">Inspection Notes & Sign-Off</div>
-                {inspectorName && <div className="text-slate-300"><span className="text-slate-500">Inspector:</span> {inspectorName}</div>}
-                {facilityName && <div className="text-slate-300"><span className="text-slate-500">Facility:</span> {facilityName}</div>}
-                {customNotes && <div className="text-slate-200 mt-1 whitespace-pre-line">{customNotes}</div>}
+              <Card className="space-y-1.5 text-xs border-accent/30">
+                <div className="font-semibold text-accent uppercase tracking-wider text-[11px]">Inspection Notes & Sign-Off</div>
+                {inspectorName && <div className="text-ink2"><span className="text-sub">Inspector:</span> {inspectorName}</div>}
+                {facilityName && <div className="text-ink2"><span className="text-sub">Facility:</span> {facilityName}</div>}
+                {customNotes && <div className="text-ink mt-1 whitespace-pre-line">{customNotes}</div>}
               </Card>
             )}
           </div>
@@ -681,7 +683,7 @@ export const ReportSheet: React.FC<Props> = props => {
 
 const Row: React.FC<{ k: string; v: string; mono?: boolean }> = ({ k, v, mono }) => (
   <div className="flex justify-between gap-4">
-    <span className="text-slate-400">{k}</span>
-    <span className={mono ? 'break-all text-right font-mono text-slate-100' : 'text-right text-slate-100'}>{v}</span>
+    <span className="text-sub">{k}</span>
+    <span className={mono ? 'break-all text-right font-mono text-ink' : 'text-right text-ink'}>{v}</span>
   </div>
 );

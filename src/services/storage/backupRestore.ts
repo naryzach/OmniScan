@@ -3,6 +3,8 @@ import { SavedObdDevice, DeviceStorage } from '../obd/deviceStorage';
 import { shareOrSaveTextFile } from './fileExport';
 import { backgroundDriveService } from './backgroundDriveMode';
 import pkg from '../../../package.json';
+import { DriveEvent, EventStorage, EVENTS_KEY } from '../events/eventStorage';
+import { audioStore, base64ToBytes, bytesToBase64 } from '../events/audioStore';
 
 export interface OmniScanBackupData {
   schemaVersion: 1;
@@ -19,6 +21,9 @@ export interface OmniScanBackupData {
     backgroundDriveMode: boolean;
   };
   customStorage?: Record<string, string>;
+  /** events the driver marked; their voice notes (base64) are keyed by event id */
+  events?: DriveEvent[];
+  eventAudio?: Record<string, { mimeType: string; data: string }>;
 }
 
 export interface BackupSummary {
@@ -26,6 +31,7 @@ export interface BackupSummary {
   deviceCount: number;
   pinnedCount: number;
   graphCount: number;
+  eventCount: number;
   exportDate: string;
   appVersion: string;
 }
@@ -39,8 +45,8 @@ export class BackupRestoreService {
    * Compiles all persistent OmniScan application data into a single structured backup object
    */
   public static createBackup(): OmniScanBackupData {
-    // 1. Saved drives
-    const records = SessionStorage.getRecords();
+    // 1. Saved drives, with their samples packed into columns (a fifth of the size of one object per sample)
+    const records = SessionStorage.getRecords().map(r => SessionStorage.packRecord(r) as DriveRecord);
 
     // 2. Saved Bluetooth OBD adapters
     const savedDevices = DeviceStorage.getSavedDevices();
@@ -77,7 +83,8 @@ export class BackupRestoreService {
         key !== PIN_KEY &&
         key !== GRAPH_PIDS_KEY &&
         key !== 'omniscan_auto_reconnect' &&
-        key !== 'omniscan_background_drive_mode'
+        key !== 'omniscan_background_drive_mode' &&
+        key !== EVENTS_KEY
       ) {
         const val = localStorage.getItem(key);
         if (val !== null) customStorage[key] = val;
@@ -96,7 +103,25 @@ export class BackupRestoreService {
       graphPids,
       settings,
       customStorage,
+      events: EventStorage.getAll(),
     };
+  }
+
+  /** Reads the voice notes belonging to the events (kept apart from the rest of the data). */
+  public static async collectAudio(events: DriveEvent[]): Promise<NonNullable<OmniScanBackupData['eventAudio']>> {
+    const out: NonNullable<OmniScanBackupData['eventAudio']> = {};
+    for (const e of events) {
+      if (!e.audio) continue;
+      const clip = await audioStore.get(e.id).catch(() => null);
+      if (clip) out[e.id] = { mimeType: clip.mimeType, data: bytesToBase64(clip.bytes) };
+    }
+    return out;
+  }
+
+  public static async restoreAudio(audio: OmniScanBackupData['eventAudio']): Promise<void> {
+    for (const [id, clip] of Object.entries(audio ?? {})) {
+      await audioStore.put(id, { mimeType: clip.mimeType, bytes: base64ToBytes(clip.data) });
+    }
   }
 
   /**
@@ -107,7 +132,8 @@ export class BackupRestoreService {
     const d = new Date();
     const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const filename = `OmniScan-Backup-${dateStr}-${Date.now().toString().slice(-4)}.json`;
-    const json = JSON.stringify(backup, null, 2);
+    backup.eventAudio = await this.collectAudio(backup.events ?? []);
+    const json = JSON.stringify(backup);
 
     const res = await shareOrSaveTextFile(
       filename,
@@ -160,6 +186,7 @@ export class BackupRestoreService {
         deviceCount: Array.isArray(parsed.savedDevices) ? parsed.savedDevices.length : 0,
         pinnedCount: Array.isArray(parsed.pinnedPids) ? parsed.pinnedPids.length : 0,
         graphCount: Array.isArray(parsed.graphPids) ? parsed.graphPids.length : 0,
+        eventCount: Array.isArray(parsed.events) ? parsed.events.length : 0,
         exportDate: parsed.exportDate || 'Unknown date',
         appVersion: parsed.appVersion || 'Unknown version',
       };
@@ -184,8 +211,10 @@ export class BackupRestoreService {
     try {
       // 1. Restore drive records
       let finalRecords: DriveRecord[] = [];
+      let added = 0;
       if (mode === 'replace') {
         finalRecords = (data.records || []).map(r => SessionStorage.unpackRecord(r));
+        added = finalRecords.length;
       } else {
         // Merge mode: deduplicate by id
         const existing = SessionStorage.getRecords();
@@ -194,10 +223,21 @@ export class BackupRestoreService {
           .map(r => SessionStorage.unpackRecord(r))
           .filter(r => !existingIds.has(r.id));
         finalRecords = [...newRecords, ...existing];
+        added = newRecords.length;
       }
 
       // Save records in compact tabular format
       SessionStorage.saveAllRecords(finalRecords);
+
+      // Marked events (backups from before events existed leave the current ones alone)
+      if (Array.isArray(data.events)) {
+        const current = mode === 'replace' ? [] : EventStorage.getAll();
+        const have = new Set(current.map(e => e.id));
+        const incoming = data.events.filter(e => e && e.id && !have.has(e.id)).map(e => ({ ...e, context: e.context ?? [] }));
+        const clearOld = mode === 'replace' ? audioStore.clear() : Promise.resolve();
+        EventStorage.saveAll([...incoming, ...current]);
+        void clearOld.then(() => this.restoreAudio(data.eventAudio)).catch(err => console.warn('Could not restore voice notes', err));
+      }
 
       // 2. Restore paired devices
       if (Array.isArray(data.savedDevices)) {
@@ -267,7 +307,7 @@ export class BackupRestoreService {
 
       return {
         success: true,
-        restoredRecords: (data.records || []).length,
+        restoredRecords: added,
       };
     } catch (err: any) {
       console.error('Failed to restore backup:', err);
@@ -287,5 +327,7 @@ export class BackupRestoreService {
       }
     }
     keysToRemove.forEach(k => localStorage.removeItem(k));
+    SessionStorage.clearAll();
+    EventStorage.clearAll();
   }
 }

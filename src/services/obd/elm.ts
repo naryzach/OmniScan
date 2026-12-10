@@ -93,7 +93,7 @@ export function classifyReply(cmd: string, rawText: string, ms: number): ElmRepl
 }
 
 /**
- * Serialises commands to an ELM327 and returns one complete reply per command.
+ * Serializes commands to an ELM327 and returns one complete reply per command.
  *
  * What makes this more robust than "write, wait for '>'":
  *  - After a timeout the late reply is waited out (or the adapter is interrupted with a CR) before
@@ -248,7 +248,7 @@ export class ElmClient {
   private async recover() {
     if (this.closed) return;
     if (await this.waitForPrompt(this.ms(900))) return;
-    // Still busy (searching / initialising): any character interrupts the adapter
+    // Still busy (searching / initializing): any character interrupts the adapter
     try {
       await this.transport.write('\r');
     } catch {

@@ -45,6 +45,8 @@ export interface DTC {
   severity: CodeSeverity;
   freezeFrameAvailable?: boolean;
   details?: DetailedDiagnosticInfo;
+  /** a saved drive that did not keep the code's repair details: they were filled in from the code list */
+  guideNotRecorded?: boolean;
 }
 
 export interface FreezeFrameData {

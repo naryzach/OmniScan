@@ -741,6 +741,14 @@ export const DTC_DATABASE: Record<string, DetailedDiagnosticInfo> = {
  * If an OBD code is not pre-populated in our detailed dictionary, this function decodes
  * the SAE J2012 specification to generate deep, actionable diagnostic guidance.
  */
+/** Early versions saved only a scrap of each code's guide; showing one as if it were whole crashes. */
+export function hasFullGuide(info: DetailedDiagnosticInfo | undefined): info is DetailedDiagnosticInfo {
+  const g = info?.repairGuide;
+  return !!info && !!g && typeof g.diySummary === 'string' && Array.isArray(g.toolsNeeded) && Array.isArray(g.recommendedParts)
+    && Array.isArray(info.symptoms) && Array.isArray(info.diagnosticSteps)
+    && Array.isArray(info.possibleCauses) && info.possibleCauses.every(c => !!c.probability);
+}
+
 export function getDtcInfo(code: string): DetailedDiagnosticInfo {
   const normalized = code.trim().toUpperCase();
   if (DTC_DATABASE[normalized]) {

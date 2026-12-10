@@ -12,10 +12,10 @@ const config: CapacitorConfig = {
     androidScheme: 'https'
   },
   plugins: {
-    // The app is always dark: light status/navigation bar icons, and safe-area insets exposed as --safe-area-inset-* CSS variables
+    // Bar icon colors follow the chosen theme at runtime (src/ui/theme.ts); safe-area insets are exposed as --safe-area-inset-* CSS variables
     SystemBars: {
       insetsHandling: 'css',
-      style: 'DARK',
+      style: 'DEFAULT',
       initialViewportFitValueHint: 'cover'
     }
   }

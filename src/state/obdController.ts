@@ -12,8 +12,10 @@ import { AdapterProfile, SUPPORTED_ADAPTERS, detectAdapterProfile } from '../ser
 import { DeviceStorage } from '../services/obd/deviceStorage';
 import { decodeVin } from '../services/vinDecoder';
 import { DriveRecorder } from './driveRecorder';
+import { reconcileCodes } from './codeCheck';
 import { DriveRecord } from '../services/storage/sessionStorage';
-import { backgroundDriveService } from '../services/storage/backgroundDriveMode';
+import { rememberReadings } from '../services/storage/carReadings';
+import { EventStorage } from '../services/events/eventStorage';
 
 export type ConnectionKind = 'ble' | 'serial' | 'demo';
 export type ScanState = 'idle' | 'scanning' | 'done' | 'error';
@@ -87,6 +89,8 @@ const ENGINE_FIELDS: (keyof VehicleTelemetry)[] = [
 ];
 
 const FLUSH_MS = 120;
+/** How often to quietly poll Mode 03/07/0A + readiness while driving (catches pending codes PID 0101 doesn't count). */
+const PERIODIC_CODE_CHECK_MS = 180_000;
 
 class ObdController {
   private state: ObdSnapshot = INITIAL;
@@ -100,9 +104,13 @@ class ObdController {
   private logSeq = 0;
   private toastSeq = 0;
   private scanning = false;
+  private quietCodeChecking = false;
   private recorder = new DriveRecorder();
+  private lastKeyOffVolts: number | undefined = undefined;
   private endDriveTimer: ReturnType<typeof setTimeout> | null = null;
+  private periodicCodeTimer: ReturnType<typeof setInterval> | null = null;
   private lastAutoSaveAt = 0;
+  private remembered = '';
 
   /** Oscilloscope buffer; read by the chart on its own frame loop. */
   public history: { timestamp: number; values: Record<string, number> }[] = [];
@@ -169,19 +177,20 @@ class ObdController {
 
       // oscilloscope history (only sensors that have actually been read) and the drive recording
       this.history.push({ timestamp: now, values: { ...patch.pidValues, '0142': telemetry.batteryVoltage || undefined } as Record<string, number> });
-      if (this.history.length > 300) this.history.splice(0, this.history.length - 300);
+      if (this.history.length > 900) this.history.splice(0, this.history.length - 900);
       patch.historyVersion = this.state.historyVersion + 1;
 
+      // remember what this car sends, for when it is off
+      const remember = `${this.state.vehicle.vin}:${this.state.supportedPids?.size ?? 0}`;
+      if (this.state.supportedPids && this.state.vehicle.vin && remember !== this.remembered) {
+        this.remembered = remember;
+        rememberReadings(this.state.vehicle.vin, this.state.supportedPids);
+      }
+
       if (this.recorder.isActive) {
+        this.recorder.noteReadings(Object.keys(patch.pidValues), this.state.supportedPids);
         this.recorder.sample(telemetry);
         patch.recording = { active: true, samples: this.recorder.samples.length, startedAt: this.recorder.startTime };
-        void backgroundDriveService.updateLiveStats({
-          rpm: telemetry.rpm,
-          speedMph: telemetry.speedMph,
-          coolantTempF: telemetry.coolantTempF,
-          sampleCount: this.recorder.samples.length,
-        });
-
         if (now - this.lastAutoSaveAt > 30000 && this.recorder.samples.length >= 5) {
           this.lastAutoSaveAt = now;
           this.saveRecordingNow();
@@ -276,7 +285,18 @@ class ObdController {
         Object.assign(this.pendingTel, telemetryPatchForPid(pid, value));
         this.scheduleFlush();
       },
-      onVoltage: v => { if (!isCurrent()) return; this.pendingTel.batteryVoltage = v; this.scheduleFlush(); },
+      onVoltage: v => {
+        if (!isCurrent()) return;
+        this.pendingTel.batteryVoltage = v;
+        if (this.state.vehicleState === 'asleep' || this.state.vehicleState === 'ignition_on' || this.state.vehicleState === 'unknown') {
+          // Remember rested / auxiliary battery voltage (ignore cranking dips < 11 V while engine is starting)
+          if (v >= 11.0 && v <= 13.1) {
+            this.lastKeyOffVolts = v;
+            this.recorder.noteKeyOffVoltage(v);
+          }
+        }
+        this.scheduleFlush();
+      },
       onLog: entry => { if (isCurrent()) this.addLog(entry); },
       onEcuOnline: () => { if (isCurrent()) void this.runScan(); },
       onReadiness: r => {
@@ -318,6 +338,7 @@ class ObdController {
   }
 
   private onVehicle(vehicleState: VehicleState, reason: string) {
+    const prevVehicleState = this.state.vehicleState;
     const messages: Record<VehicleState, string> = {
       unknown: this.state.linkMessage,
       asleep: 'Adapter connected. The car is off.',
@@ -338,12 +359,89 @@ class ObdController {
 
     if (vehicleState === 'running') {
       if (this.endDriveTimer) { clearTimeout(this.endDriveTimer); this.endDriveTimer = null; }
-      this.recorder.begin();
+      this.recorder.begin(this.lastKeyOffVolts);
+      if (this.state.dtcs.length > 0) this.recorder.recordDtcs(this.state.dtcs);
+      this.startPeriodicCodeCheck();
     } else if (vehicleState === 'ignition_on') {
       if (this.endDriveTimer) { clearTimeout(this.endDriveTimer); this.endDriveTimer = null; }
+      this.stopPeriodicCodeCheck();
+      // Engine just shut off while ECU is still awake: run a final quiet code + readiness check
+      // so any pending/confirmed codes and completed monitors from the drive are captured.
+      if (prevVehicleState === 'running' && this.recorder.isActive) {
+        void this.quietCodeCheck('engine_off');
+      }
     } else if (vehicleState === 'asleep') {
+      this.stopPeriodicCodeCheck();
+      if (this.recorder.isActive && this.recorder.samples.length >= 5) {
+        this.saveRecordingNow();
+      }
       // Keep drive active across stoplights / pause; conclude after 5 minutes of sleep
       this.scheduleEndDrive(300000);
+    }
+  }
+
+  private startPeriodicCodeCheck() {
+    if (this.periodicCodeTimer) return;
+    this.periodicCodeTimer = setInterval(() => {
+      if (this.state.vehicleState === 'running' && this.recorder.isActive) {
+        void this.quietCodeCheck('periodic');
+      }
+    }, PERIODIC_CODE_CHECK_MS);
+  }
+
+  private stopPeriodicCodeCheck() {
+    if (this.periodicCodeTimer) {
+      clearInterval(this.periodicCodeTimer);
+      this.periodicCodeTimer = null;
+    }
+  }
+
+  /**
+   * Quietly polls Mode 03/07/0A + readiness in the background (periodic during a drive or
+   * right when the engine shuts off) without showing error toasts if the ECU goes to sleep.
+   */
+  private async quietCodeCheck(reason: 'periodic' | 'engine_off'): Promise<void> {
+    const s = this.session;
+    if (!s || s.linkState !== 'ready' || this.scanning || this.quietCodeChecking) return;
+    if (s.vehicleState === 'asleep' || s.vehicleState === 'unknown') return;
+
+    this.quietCodeChecking = true;
+    try {
+      const dtcs = await s.readDtcs();
+      if (this.session !== s) return;
+      if (dtcs.ok) {
+        // asked after the codes on purpose: an answer proves the ECU had not gone to sleep meanwhile
+        const ready = await s.readReadiness();
+        if (this.session !== s) return;
+
+        const found = [...dtcs.confirmed, ...dtcs.pending, ...dtcs.permanent];
+        const prevKeys = new Set(this.state.dtcs.map(d => `${d.code}:${d.type}`));
+        const newlyFound = found.filter(d => !prevKeys.has(`${d.code}:${d.type}`));
+        const all = reconcileCodes(this.state.dtcs, found, !!ready && dtcs.complete === true);
+
+        this.set({ dtcs: all, dtcError: null, lastScanAt: Date.now() });
+        this.recorder.recordDtcs(all);
+
+        if (ready) {
+          this.pendingTel.milActive = ready.milActive;
+          this.set({ monitors: ready.monitors });
+          this.scheduleFlush();
+        }
+
+        if (newlyFound.length > 0 && reason === 'periodic') {
+          const first = newlyFound[0];
+          const extra = newlyFound.length > 1 ? ` (+${newlyFound.length - 1} more)` : '';
+          this.toast('warning', `New ${first.type} code detected: ${first.code}${extra}`);
+        }
+
+        if (this.recorder.isActive && this.recorder.samples.length >= 5) {
+          this.saveRecordingNow();
+        }
+      }
+    } catch {
+      // Quiet background check: ignore timeouts if ECU went to sleep mid-check
+    } finally {
+      this.quietCodeChecking = false;
     }
   }
 
@@ -353,6 +451,7 @@ class ObdController {
   }
 
   private endDrive() {
+    this.stopPeriodicCodeCheck();
     if (this.endDriveTimer) { clearTimeout(this.endDriveTimer); this.endDriveTimer = null; }
     const record = this.recorder.end(
       this.state.vehicle,
@@ -363,7 +462,11 @@ class ObdController {
       this.state.freezeFrame,
       this.state.mode06
     );
-    if (record) this.toast('success', `Drive saved: ${record.durationFormatted}, ${record.sampleCount} samples.`);
+    if (record) {
+      const marked = EventStorage.forDrive(record).length;
+      const extra = marked ? ` ${marked} marked event${marked === 1 ? '' : 's'}.` : '';
+      this.toast('success', `Drive saved: ${record.durationFormatted}, ${record.sampleCount} samples.${extra}`);
+    }
     this.set({ recording: { active: false, samples: 0, startedAt: 0 } });
   }
 
@@ -449,8 +552,10 @@ class ObdController {
   private applyScan(res: ScanResult) {
     const patch: Partial<ObdSnapshot> = { scan: 'done', lastScanAt: Date.now() };
     if (res.dtcs.ok) {
-      patch.dtcs = [...res.dtcs.confirmed, ...res.dtcs.pending, ...res.dtcs.permanent];
+      const all = [...res.dtcs.confirmed, ...res.dtcs.pending, ...res.dtcs.permanent];
+      patch.dtcs = all;
       patch.dtcError = null;
+      this.recorder.recordDtcs(all);
     } else {
       patch.dtcError = res.dtcs.error ?? 'Could not read trouble codes.';
     }
@@ -492,7 +597,9 @@ class ObdController {
     this.set({ scan: 'scanning' });
     const dtcs = await s.readDtcs();
     if (dtcs.ok) {
-      this.set({ dtcs: [...dtcs.confirmed, ...dtcs.pending, ...dtcs.permanent], dtcError: null, scan: 'done', lastScanAt: Date.now() });
+      const all = [...dtcs.confirmed, ...dtcs.pending, ...dtcs.permanent];
+      this.set({ dtcs: all, dtcError: null, scan: 'done', lastScanAt: Date.now() });
+      this.recorder.recordDtcs(all);
       const ready = await s.readReadiness();
       if (ready) {
         this.pendingTel.milActive = ready.milActive;
@@ -523,6 +630,7 @@ class ObdController {
     if (!s) return { ok: false, message: 'Not ready' };
     const res = await s.clearCodes();
     if (res.ok) {
+      this.recorder.clearRecordedDtcs();
       this.set({ dtcs: [], freezeFrame: null });
       this.pendingTel.milActive = false;
       this.pendingTel.distanceWithMILMiles = 0;

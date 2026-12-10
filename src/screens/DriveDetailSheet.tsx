@@ -7,50 +7,88 @@ import { DTC } from '../types/obd';
 import { DriveRecord, SessionStorage } from '../services/storage/sessionStorage';
 import { shareOrSavePdfFile, shareOrSaveTextFile } from '../services/storage/fileExport';
 import { generateDriveDataPdf } from '../services/report/driveDataPdfGenerator';
+import { analyzeDriveTelemetry, SeverityLevel } from '../services/report/driveAnalytics';
+import { worstLevel } from '../services/report/liveSeverity';
 import { DriveHistoricalGraph } from '../components/DriveHistoricalGraph';
-import { Button, Card, Chip, EmptyState, SectionTitle, Segmented, Sheet, Stat } from '../ui/primitives';
-import { vehicleName } from '../ui/format';
+import { DriveAnalysisPanel, severityToTone } from '../components/DriveAnalysisPanel';
+import { Button, Card, Chip, Dropdown, EmptyState, ListGroup, ListRow, SectionTitle, Segmented, Sheet, Stat } from '../ui/primitives';
+import { driveTitle, notRecorded, vehicleName } from '../ui/format';
+import { useDriveReadings } from '../ui/useCarReadings';
+import { codeForField } from '../services/storage/carReadings';
 import { obd } from '../state/obdController';
-import { cn } from '../utils/cn';
 import { DtcRow } from './DtcRow';
 import { DtcDetailSheet } from './DtcDetailSheet';
+import { useEvents } from '../state/events';
+import { EventStorage } from '../services/events/eventStorage';
+import { eventMarkers } from '../services/events/eventExport';
+import { EventDetailSheet, EventRow } from './EventsSheet';
 
-type DetailTab = 'charts' | 'data' | 'summary';
+type DetailTab = 'summary' | 'charts' | 'data';
+type FilterMode = 'all' | 'moving' | 'load' | 'accel';
+
+/** Color only what is a problem; healthy boxes stay plain. */
+const problemTone = (level: SeverityLevel | undefined) => (level === 'alert' ? 'bad' : level === 'warn' ? 'warn' : 'default');
 
 interface Props {
   record: DriveRecord;
   onClose: () => void;
   onBuildReport: (rec: DriveRecord) => void;
-  onDelete: (id: string) => void;
+  /** absent for the drive still being recorded */
+  onDelete?: (id: string) => void;
 }
 
 export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildReport, onDelete }) => {
-  const [tab, setTab] = useState<DetailTab>('charts');
+  const [tab, setTab] = useState<DetailTab>('summary');
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'moving' | 'load' | 'accel'>('all');
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [page, setPage] = useState(0);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [allDetails, setAllDetails] = useState(false);
   const [selectedDtc, setSelectedDtc] = useState<DTC | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [eventId, setEventId] = useState<string | null>(null);
   const pageSize = 50;
+  const events = useEvents();
+  const driveEvents = useMemo(() => EventStorage.forDrive(record, events), [record, events]);
+  const markerTimes = useMemo(() => driveEvents.map(e => e.timestamp), [driveEvents]);
+  // numbered like the flags on the charts
+  const markList = driveEvents.length > 0 && (
+    <div>
+      <SectionTitle>Marks on this drive</SectionTitle>
+      <div className="space-y-2">
+        {driveEvents.map((e, i) => <EventRow key={e.id} event={e} number={i + 1} timeOnly onClick={() => setEventId(e.id)} />)}
+      </div>
+    </div>
+  );
+
+  const analysis = useMemo(() => analyzeDriveTelemetry(record), [record]);
+  const longTrim = useMemo(() => {
+    const values = record.samples.map(s => s.ltftBank1Pct).filter(v => Number.isFinite(v) && v !== 0);
+    return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+  }, [record]);
+  const flaggedCount = useMemo(
+    () => analysis.findings.filter(f => f.severity !== 'ok').length,
+    [analysis]
+  );
 
   const say = (res: { success: boolean; message: string }) =>
     obd.toast(res.success ? 'success' : 'error', res.message);
 
   const exportCsv = async () => {
-    const csv = SessionStorage.generateCsv(record.samples, record.vehicle, record);
+    const csv = SessionStorage.generateCsv(record.samples, record.vehicle, record, eventMarkers(driveEvents));
     say(await shareOrSaveTextFile(`OmniScan-Drive-${record.id}.csv`, csv, 'text/csv', 'Export drive CSV'));
   };
 
   const exportJson = async () => {
-    const json = SessionStorage.generateJson(record);
+    const json = SessionStorage.generateJson(record, driveEvents);
     say(await shareOrSaveTextFile(`OmniScan-Drive-${record.id}.json`, json, 'application/json', 'Export drive JSON'));
   };
 
   const exportDataPdf = async () => {
     setExportingPdf(true);
     try {
-      const doc = generateDriveDataPdf(record);
+      const doc = generateDriveDataPdf(record, eventMarkers(driveEvents));
       const vinTag = record.vehicle.vin ? record.vehicle.vin.slice(0, 8) : 'OBD';
       const filename = `OmniScan-DriveData-${vinTag}-${record.id}.pdf`;
       const res = await shareOrSavePdfFile(filename, doc.output('datauristring'), doc.output('blob'), 'Export Drive Data PDF');
@@ -94,109 +132,308 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
   }, [filteredSamples, currentPage, pageSize]);
 
   const carTitle = vehicleName(record.vehicle) || 'OBD-II Vehicle';
+  const missing = notRecorded(record);
+  const car = useDriveReadings(record);
 
   return (
     <>
       <Sheet
-        title={record.dateFormatted}
-        subtitle={`${carTitle} · ${record.durationFormatted} (${record.sampleCount} pts)`}
+        title={driveTitle(record.startTime)}
+        subtitle={carTitle}
         onClose={onClose}
         tall
-        footer={
-          <div className="space-y-2">
-            <Button
-              variant="primary"
-              block
-              icon={<FileText className="h-4 w-4" />}
-              onClick={() => onBuildReport(record)}
-            >
-              Build Diagnostic Report
-            </Button>
-            <div className="grid grid-cols-3 gap-2">
-              <Button
-                size="sm"
-                loading={exportingPdf}
-                icon={<LineChart className="h-4 w-4 text-cyan-300" />}
-                onClick={exportDataPdf}
-              >
-                PDF
-              </Button>
-              <Button size="sm" icon={<Download className="h-4 w-4" />} onClick={exportCsv}>
-                CSV
-              </Button>
-              <Button size="sm" icon={<FileJson className="h-4 w-4" />} onClick={exportJson}>
-                JSON
-              </Button>
-            </div>
-          </div>
-        }
+        action={<Button size="sm" variant="primary" onClick={() => setSharing(true)}>Share</Button>}
       >
       <div className="space-y-4 pb-2">
-        {/* Metric summary grid */}
-        <div className="grid grid-cols-3 gap-2">
-          <Stat label="Top Speed" value={record.stats.topSpeedMph} unit="mph" tone="info" />
-          <Stat label="Peak RPM" value={record.stats.peakRpm} unit="rpm" tone="default" />
-          <Stat label="Max Coolant" value={record.stats.maxCoolantF} unit="°F" tone={record.stats.maxCoolantF >= 225 ? 'bad' : record.stats.maxCoolantF >= 210 ? 'warn' : 'ok'} />
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          <Stat label="Avg Battery" value={record.stats.avgBatteryVolts.toFixed(1)} unit="V" />
-          <Stat label="Avg Load" value={`${record.stats.avgEngineLoadPct.toFixed(0)}%`} />
-          <Stat label="DTCs" value={record.dtcCount} tone={record.dtcCount > 0 ? 'bad' : 'ok'} />
-        </div>
-
-        {/* CEL / DTC Alert Banner */}
-        {(record.milActive === true || (record.dtcCount > 0) || (record.dtcs && record.dtcs.length > 0)) && (
-          <div className="rounded-xl border border-red-500/40 bg-red-950/30 p-3 text-xs space-y-1.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
-                <span className="font-semibold text-red-300">
-                  {record.milActive === true
-                    ? 'Check Engine Light (MIL) ON'
-                    : record.milActive === false
-                    ? 'Diagnostic Trouble Codes (CEL is OFF)'
-                    : 'Diagnostic Trouble Codes (CEL status not saved)'}
-                </span>
-              </div>
-              <Chip tone={record.milActive === true ? 'bad' : 'warn'}>
-                {record.dtcs?.length ?? record.dtcCount} DTC{(record.dtcs?.length ?? record.dtcCount) === 1 ? '' : 's'}
-              </Chip>
-            </div>
-            {record.dtcs && record.dtcs.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {record.dtcs.map((d, i) => (
-                  <button
-                    key={d.code + d.type + i}
-                    type="button"
-                    onClick={() => setSelectedDtc(d)}
-                    className="inline-flex items-center gap-1 rounded bg-red-900/40 hover:bg-red-900/70 active:bg-red-900/90 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-200 border border-red-700/50 transition-colors cursor-pointer"
-                  >
-                    {d.code}
-                    {d.type && <span className="text-[10px] text-red-400 font-normal">({d.type})</span>}
-                    <ChevronRight className="h-3 w-3 text-red-400" />
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-300">
-                {record.dtcCount} trouble code{record.dtcCount === 1 ? '' : 's'} recorded during this drive (individual code details were not saved in this recording).
-              </p>
-            )}
-          </div>
-        )}
-
         {/* Tab Selector */}
         <Segmented<DetailTab>
           value={tab}
           onChange={t => { setTab(t); setPage(0); }}
           options={[
+            { id: 'summary', label: 'Summary', badge: flaggedCount || undefined },
             { id: 'charts', label: 'Charts' },
-            { id: 'data', label: 'Data Log', badge: record.samples.length },
-            { id: 'summary', label: 'Overview' },
+            { id: 'data', label: 'Data' },
           ]}
         />
 
-        {/* Tab 1: Interactive Charts */}
+        {/* Summary */}
+        {tab === 'summary' && (
+          <div className="space-y-4 animate-fade-in">
+            <div className="grid grid-cols-3 gap-2">
+              <Stat label="Time" value={record.durationFormatted} />
+              <Stat label="Distance" value={record.stats.distanceMiles !== undefined ? record.stats.distanceMiles.toFixed(1) : '—'} unit="mi" />
+              <Stat label="Codes" value={record.dtcCount} tone={record.dtcCount > 0 ? (record.milActive === true ? 'bad' : 'warn') : 'default'} />
+              <Stat label="Hottest" value={record.stats.maxCoolantF || '—'} unit="°F" tone={problemTone(analysis.kpiStatus.coolant)} />
+              <Stat label="Battery" value={record.stats.avgBatteryVolts ? record.stats.avgBatteryVolts.toFixed(1) : '—'} unit="V" tone={problemTone(analysis.kpiStatus.battery)} />
+              <Stat label="Fuel trim" value={longTrim === null ? '—' : `${longTrim > 0 ? '+' : ''}${Math.round(longTrim)}`} unit="%" tone={problemTone(worstLevel(analysis.sensorStatus.ltftBank1Pct, analysis.sensorStatus.stftBank1Pct))} />
+            </div>
+
+            {(record.milActive === true || (record.dtcCount > 0) || (record.dtcs && record.dtcs.length > 0)) && (
+              <div className="rounded-2xl bg-bad/10 p-3 text-xs space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 text-bad shrink-0" />
+                    <span className="font-semibold text-bad">
+                      {record.milActive === true
+                        ? 'Check Engine Light (MIL) ON'
+                        : record.milActive === false
+                        ? 'Diagnostic Trouble Codes (CEL is OFF)'
+                        : 'Diagnostic Trouble Codes (CEL status not saved)'}
+                    </span>
+                  </div>
+                  <Chip tone={record.milActive === true ? 'bad' : 'warn'}>
+                    {record.dtcs?.length ?? record.dtcCount} DTC{(record.dtcs?.length ?? record.dtcCount) === 1 ? '' : 's'}
+                  </Chip>
+                </div>
+                {record.dtcs && record.dtcs.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {record.dtcs.map((d, i) => (
+                      <button
+                        key={d.code + d.type + i}
+                        type="button"
+                        onClick={() => setSelectedDtc(d)}
+                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-lg bg-surface px-2 font-mono text-[11px] font-semibold text-bad active:bg-surface2"
+                      >
+                        {d.code}
+                        {d.type && <span className="text-[10px] text-bad font-normal">({d.type})</span>}
+                        <ChevronRight className="h-3 w-3 text-bad" />
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-ink2">
+                    {record.dtcCount} trouble code{record.dtcCount === 1 ? '' : 's'} recorded during this drive (individual code details were not saved in this recording).
+                  </p>
+                )}
+              </div>
+            )}
+
+            {missing.length > 0 && (
+              <Card tone="info" className="text-sm text-ink2">
+                <span className="font-semibold text-ink">Not recorded on this drive: </span>{missing.join(', ')}.
+              </Card>
+            )}
+
+            {markList}
+
+            <DriveAnalysisPanel
+              analysis={analysis}
+              dtcs={record.dtcs}
+              onSelectDtc={d => setSelectedDtc(d)}
+            />
+
+            <button type="button" onClick={() => setAllDetails(v => !v)} aria-expanded={allDetails} className="w-full rounded-2xl bg-surface px-4 py-3 text-left text-base text-ink active:bg-surface2">
+              {allDetails ? 'Hide details' : 'All details'}
+            </button>
+            {allDetails && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-2">
+                  <Stat label="Top Speed" value={record.stats.topSpeedMph} unit="mph" tone="info" />
+                  <Stat label="Peak RPM" value={record.stats.peakRpm} unit="rpm" tone={analysis.kpiStatus.rpm === 'ok' ? 'default' : severityToTone(analysis.kpiStatus.rpm)} />
+                  <Stat label="Max Coolant" value={record.stats.maxCoolantF} unit="°F" tone={severityToTone(analysis.kpiStatus.coolant)} />
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <Stat label="Avg Battery" value={record.stats.avgBatteryVolts.toFixed(1)} unit="V" tone={analysis.kpiStatus.battery === 'ok' ? 'default' : severityToTone(analysis.kpiStatus.battery)} />
+                  <Stat label="Avg Load" value={`${record.stats.avgEngineLoadPct.toFixed(0)}%`} tone={analysis.kpiStatus.load === 'ok' ? 'default' : severityToTone(analysis.kpiStatus.load)} />
+                  <Stat label="DTCs" value={record.dtcCount} tone={record.dtcCount > 0 ? 'bad' : 'ok'} />
+                </div>
+
+            <div>
+              <SectionTitle>Vehicle Information</SectionTitle>
+              <Card className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-sub">Vehicle</span>
+                  <span className="font-semibold text-ink">{carTitle}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">VIN</span>
+                  <span className="font-mono text-ink">{record.vehicle.vin || 'Not reported'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Protocol</span>
+                  <span className="text-ink">{record.vehicle.protocol || 'ISO 15765-4 (CAN)'}</span>
+                </div>
+                {record.vehicle.engine && (
+                  <div className="flex justify-between">
+                    <span className="text-sub">Engine</span>
+                    <span className="text-ink">{record.vehicle.engine}</span>
+                  </div>
+                )}
+              </Card>
+            </div>
+
+            <div>
+              <SectionTitle>Drive Details</SectionTitle>
+              <Card className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-sub">Date & Time</span>
+                  <span className="text-ink">{record.dateFormatted}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Duration</span>
+                  <span className="font-semibold text-ink">{record.durationFormatted}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Total Samples</span>
+                  <span className="text-ink">{record.sampleCount}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Check Engine Light (MIL)</span>
+                  <span className={record.milActive === true ? 'font-semibold text-bad' : record.milActive === false ? 'text-ok' : 'text-sub italic'}>
+                    {record.milActive === true ? 'ON (Fault Active)' : record.milActive === false ? 'OFF (Normal)' : 'Not recorded'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Trouble Codes</span>
+                  <span className={record.dtcs && record.dtcs.length > 0 ? 'font-semibold text-bad' : record.dtcCount > 0 ? 'font-semibold text-warn' : record.dtcCount === 0 ? 'text-ok' : 'text-sub italic'}>
+                    {record.dtcs && record.dtcs.length > 0
+                      ? `${record.dtcs.length} codes recorded`
+                      : record.dtcCount > 0
+                      ? `${record.dtcCount} codes (details not recorded)`
+                      : record.dtcCount === 0
+                      ? '0 codes (Clean)'
+                      : 'Not recorded'}
+                  </span>
+                </div>
+                {([
+                  ['0121', 'Distance with MIL', record.distanceWithMILMiles],
+                  ['0131', 'Distance Since Cleared', record.distanceSinceClearMiles],
+                ] as const).filter(([code]) => car.show(code)).map(([code, name, miles]) => (
+                  <div key={code} className="flex justify-between gap-3">
+                    <span className="text-sub">{name}</span>
+                    <span className="text-right text-ink">{!car.has(code) ? 'Not sent by this car' : miles !== undefined ? `${miles} miles` : 'Not recorded'}</span>
+                  </div>
+                ))}
+              </Card>
+            </div>
+
+            <div>
+              <SectionTitle>Drive Dynamics & Performance</SectionTitle>
+              <Card className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-sub">Total Distance</span>
+                  <span className="font-semibold text-ink">
+                    {record.stats.distanceMiles !== undefined ? `${record.stats.distanceMiles.toFixed(2)} miles` : 'Not recorded'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Drive / Idle Time</span>
+                  <span className="text-ink">
+                    {record.stats.driveTimeSeconds === undefined ? 'Not recorded' : (
+                      <>{record.stats.driveTimeSeconds ? `${Math.floor(record.stats.driveTimeSeconds / 60)}m ${record.stats.driveTimeSeconds % 60}s` : '—'} driving · {record.stats.idleTimeSeconds ? `${Math.floor(record.stats.idleTimeSeconds / 60)}m ${record.stats.idleTimeSeconds % 60}s` : '—'} idle</>
+                    )}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Driving Events</span>
+                  <span className="text-ink">
+                    {record.stats.hardBrakingCount === undefined && record.samples.length < 5
+                      ? 'Not recorded'
+                      : `${analysis.metrics.hardStops} hard stops · ${analysis.metrics.rapidAccels} rapid accels`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Coolant Range</span>
+                  <span className="text-ink">
+                    {record.stats.minCoolantF ? `${record.stats.minCoolantF}°F – ${record.stats.maxCoolantF}°F` : `${record.stats.maxCoolantF}°F`} {record.stats.avgCoolantF ? `(avg ${record.stats.avgCoolantF}°F)` : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-sub">Battery Range</span>
+                  <span className="text-ink">
+                    {record.stats.minBatteryVolts ? `${record.stats.minBatteryVolts.toFixed(1)}V – ${record.stats.maxBatteryVolts?.toFixed(1) ?? '—'}V` : `${record.stats.avgBatteryVolts.toFixed(1)}V`} (avg {record.stats.avgBatteryVolts.toFixed(1)}V)
+                  </span>
+                </div>
+                {record.stats.keyOffBatteryVolts !== undefined && (
+                  <div className="flex justify-between">
+                    <span className="text-sub">Engine-Off / Aux Battery</span>
+                    <span className="text-ink">{record.stats.keyOffBatteryVolts.toFixed(1)}V</span>
+                  </div>
+                )}
+                {record.stats.crankMinVolts !== undefined && (
+                  <div className="flex justify-between">
+                    <span className="text-sub">Startup Crank Dip</span>
+                    <span className="text-ink">{record.stats.crankMinVolts.toFixed(1)}V</span>
+                  </div>
+                )}
+              </Card>
+            </div>
+
+            {record.dtcs && record.dtcs.length > 0 && (
+              <div>
+                <SectionTitle>Recorded Trouble Codes ({record.dtcs.length})</SectionTitle>
+                <ListGroup>
+                  {record.dtcs.map((d, i) => (
+                    <DtcRow key={d.code + d.type + i} dtc={d} onClick={() => setSelectedDtc(d)} />
+                  ))}
+                </ListGroup>
+              </div>
+            )}
+
+            {record.monitors && record.monitors.length > 0 && (
+              <div>
+                <SectionTitle>Emissions Readiness Monitors ({record.monitors.length})</SectionTitle>
+                <div className="grid grid-cols-2 gap-2">
+                  {record.monitors.map(m => (
+                    <Card key={m.id} className="p-2 text-xs flex items-center justify-between">
+                      <span className="text-ink2 truncate mr-1">{m.name}</span>
+                      <Chip tone={m.status === 'ready' ? 'ok' : m.status === 'not_ready' ? 'bad' : 'default'}>
+                        {m.status === 'ready' ? 'Ready' : m.status === 'not_ready' ? 'Incomplete' : 'N/A'}
+                      </Chip>
+                    </Card>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {record.freezeFrame && (
+              <div>
+                <SectionTitle>Freeze Frame Data ({record.freezeFrame.dtc})</SectionTitle>
+                <Card className="space-y-1.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-sub">Triggering Code</span>
+                    <span className="font-mono font-bold text-warn">{record.freezeFrame.dtc}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">RPM at Freeze</span>
+                    <span className="text-ink">{record.freezeFrame.rpm} RPM</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">Speed at Freeze</span>
+                    <span className="text-ink">{record.freezeFrame.speed} mph</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">Coolant Temp</span>
+                    <span className="text-ink">{record.freezeFrame.coolantTempF}°F</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">Engine Load</span>
+                    <span className="text-ink">{record.freezeFrame.engineLoadPct}%</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">Short-Term Fuel Trim</span>
+                    <span className="text-ink">{record.freezeFrame.stftBank1Pct}%</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-sub">Long-Term Fuel Trim</span>
+                    <span className="text-ink">{record.freezeFrame.ltftBank1Pct}%</span>
+                  </div>
+                </Card>
+              </div>
+            )}
+
+              </div>
+            )}
+
+            {onDelete && (
+              <div className="flex justify-center">
+                <Button variant="ghost" size="sm" className="text-bad" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>Delete this drive</Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Charts */}
         {tab === 'charts' && (
           <div className="space-y-3 animate-fade-in">
             {record.samples.length < 2 ? (
@@ -206,8 +443,16 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
                 text="This drive ended before sufficient samples were gathered."
               />
             ) : (
-              <DriveHistoricalGraph samples={record.samples} height={260} />
+              <DriveHistoricalGraph
+                samples={record.samples}
+                height={260}
+                markers={markerTimes}
+                onMarker={i => setEventId(driveEvents[i].id)}
+                show={key => { const code = codeForField(key); return !code || car.show(code); }}
+                baseline={analysis.baseline}
+              />
             )}
+            {markList}
           </div>
         )}
 
@@ -217,58 +462,30 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
             {/* Search and filters */}
             <div className="space-y-2">
               <div className="relative">
-                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-sub" />
                 <input
                   type="text"
                   value={search}
                   onChange={e => { setSearch(e.target.value); setPage(0); }}
                   placeholder="Filter by time, rpm, or speed..."
-                  className="w-full rounded-xl border border-slate-800 bg-slate-900/90 py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+                  className="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                <div className="flex gap-1">
-                  <button
-                    onClick={() => { setFilterMode('all'); setPage(0); }}
-                    className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
-                      filterMode === 'all' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'bg-slate-900 text-slate-400 hover:text-white'
-                    )}
-                  >
-                    All ({record.samples.length})
-                  </button>
-                  <button
-                    onClick={() => { setFilterMode('moving'); setPage(0); }}
-                    className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
-                      filterMode === 'moving' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'bg-slate-900 text-slate-400 hover:text-white'
-                    )}
-                  >
-                    Moving
-                  </button>
-                  <button
-                    onClick={() => { setFilterMode('accel'); setPage(0); }}
-                    className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
-                      filterMode === 'accel' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'bg-slate-900 text-slate-400 hover:text-white'
-                    )}
-                  >
-                    High RPM
-                  </button>
-                  <button
-                    onClick={() => { setFilterMode('load'); setPage(0); }}
-                    className={cn(
-                      'rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
-                      filterMode === 'load' ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'bg-slate-900 text-slate-400 hover:text-white'
-                    )}
-                  >
-                    Load &ge; 40%
-                  </button>
-                </div>
-                <span className="text-slate-500">
-                  {filteredSamples.length} matches
-                </span>
+              <div className="flex items-center gap-3">
+                <Dropdown<FilterMode>
+                  className="flex-1"
+                  label="Which readings to show"
+                  value={filterMode}
+                  onChange={m => { setFilterMode(m); setPage(0); }}
+                  options={[
+                    { id: 'all', label: `All readings (${record.samples.length})` },
+                    { id: 'moving', label: 'While moving' },
+                    { id: 'accel', label: 'High RPM or throttle' },
+                    { id: 'load', label: 'Load 40% and up' },
+                  ]}
+                />
+                <span className="shrink-0 text-xs text-sub">{filteredSamples.length} matches</span>
               </div>
             </div>
 
@@ -280,25 +497,25 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
                 text="Try adjusting your search criteria."
               />
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/80">
+              <div className="overflow-x-auto rounded-xl border border-line bg-surface2/80">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-900/90 text-slate-400 border-b border-slate-800">
+                  <thead className="bg-surface text-sub border-b border-line">
                     <tr>
                       <th className="px-2.5 py-2 font-medium">Time</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-cyan-400">RPM</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-amber-400">MPH</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-emerald-400">Thr %</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-pink-400">Cool °F</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-purple-400">Load %</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-orange-400">Batt V</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-blue-400">STFT</th>
-                      <th className="px-2.5 py-2 font-medium text-right text-indigo-400">LTFT</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-accent">RPM</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-warn">MPH</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-ok">Thr %</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-sub">Cool °F</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-sub">Load %</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-sub">Batt V</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-sub">STFT</th>
+                      <th className="px-2.5 py-2 font-medium text-right text-sub">LTFT</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-900 text-slate-200 tabular-nums">
+                  <tbody className="divide-y divide-line text-ink tabular-nums">
                     {pageSamples.map((s, idx) => (
-                      <tr key={s.timestamp + '-' + idx} className="hover:bg-slate-900/40 transition-colors">
-                        <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                      <tr key={s.timestamp + '-' + idx} className="hover:bg-surface transition-colors">
+                        <td className="px-2.5 py-1.5 font-mono text-[11px] text-sub whitespace-nowrap">
                           {s.timeFormatted}
                         </td>
                         <td className="px-2.5 py-1.5 text-right font-medium">{s.rpm}</td>
@@ -318,7 +535,7 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
 
             {/* Pagination footer */}
             {totalPages > 1 && (
-              <div className="flex items-center justify-between px-1 text-xs text-slate-400">
+              <div className="flex items-center justify-between px-1 text-xs text-sub">
                 <Button
                   size="sm"
                   disabled={currentPage === 0}
@@ -343,226 +560,50 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
           </div>
         )}
 
-        {/* Tab 3: Overview & Stats */}
-        {tab === 'summary' && (
-          <div className="space-y-4 animate-fade-in">
-            <div>
-              <SectionTitle>Vehicle Information</SectionTitle>
-              <Card className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Vehicle</span>
-                  <span className="font-semibold text-white">{carTitle}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">VIN</span>
-                  <span className="font-mono text-slate-200">{record.vehicle.vin || 'Not reported'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Protocol</span>
-                  <span className="text-slate-200">{record.vehicle.protocol || 'ISO 15765-4 (CAN)'}</span>
-                </div>
-                {record.vehicle.engine && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Engine</span>
-                    <span className="text-slate-200">{record.vehicle.engine}</span>
-                  </div>
-                )}
-              </Card>
-            </div>
-
-            <div>
-              <SectionTitle>Drive Details</SectionTitle>
-              <Card className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Date & Time</span>
-                  <span className="text-slate-200">{record.dateFormatted}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Duration</span>
-                  <span className="font-semibold text-white">{record.durationFormatted}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Total Samples</span>
-                  <span className="text-slate-200">{record.sampleCount}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Check Engine Light (MIL)</span>
-                  <span className={record.milActive === true ? 'font-semibold text-red-400' : record.milActive === false ? 'text-emerald-400' : 'text-slate-400 italic'}>
-                    {record.milActive === true ? 'ON (Fault Active)' : record.milActive === false ? 'OFF (Normal)' : 'Not recorded'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Trouble Codes</span>
-                  <span className={record.dtcs && record.dtcs.length > 0 ? 'font-semibold text-red-400' : record.dtcCount > 0 ? 'font-semibold text-amber-400' : record.dtcCount === 0 ? 'text-emerald-400' : 'text-slate-400 italic'}>
-                    {record.dtcs && record.dtcs.length > 0
-                      ? `${record.dtcs.length} codes recorded`
-                      : record.dtcCount > 0
-                      ? `${record.dtcCount} codes (details not recorded)`
-                      : record.dtcCount === 0
-                      ? '0 codes (Clean)'
-                      : 'Not recorded'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Distance with MIL</span>
-                  <span className="text-slate-200">
-                    {record.distanceWithMILMiles !== undefined ? `${record.distanceWithMILMiles} miles` : 'Not recorded'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Distance Since Cleared</span>
-                  <span className="text-slate-200">
-                    {record.distanceSinceClearMiles !== undefined ? `${record.distanceSinceClearMiles} miles` : 'Not recorded'}
-                  </span>
-                </div>
-              </Card>
-            </div>
-
-            <div>
-              <SectionTitle>Drive Dynamics & Performance</SectionTitle>
-              <Card className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Total Distance</span>
-                  <span className="font-semibold text-white">
-                    {record.stats.distanceMiles !== undefined ? `${record.stats.distanceMiles.toFixed(2)} miles` : 'Not recorded'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Drive / Idle Time</span>
-                  <span className="text-slate-200">
-                    {record.stats.driveTimeSeconds ? `${Math.floor(record.stats.driveTimeSeconds / 60)}m ${record.stats.driveTimeSeconds % 60}s` : '—'} driving · {record.stats.idleTimeSeconds ? `${Math.floor(record.stats.idleTimeSeconds / 60)}m ${record.stats.idleTimeSeconds % 60}s` : '—'} idle
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Driving Events</span>
-                  <span className="text-slate-200">
-                    {record.stats.hardBrakingCount ?? 0} hard stops · {record.stats.rapidAccelCount ?? 0} rapid accels
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Coolant Range</span>
-                  <span className="text-slate-200">
-                    {record.stats.minCoolantF ? `${record.stats.minCoolantF}°F – ${record.stats.maxCoolantF}°F` : `${record.stats.maxCoolantF}°F`} {record.stats.avgCoolantF ? `(avg ${record.stats.avgCoolantF}°F)` : ''}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Battery Range</span>
-                  <span className="text-slate-200">
-                    {record.stats.minBatteryVolts ? `${record.stats.minBatteryVolts.toFixed(1)}V – ${record.stats.maxBatteryVolts?.toFixed(1) ?? '—'}V` : `${record.stats.avgBatteryVolts.toFixed(1)}V`} (avg {record.stats.avgBatteryVolts.toFixed(1)}V)
-                  </span>
-                </div>
-              </Card>
-            </div>
-
-            {record.dtcs && record.dtcs.length > 0 && (
-              <div>
-                <SectionTitle>Recorded Trouble Codes ({record.dtcs.length})</SectionTitle>
-                <div className="space-y-2">
-                  {record.dtcs.map((d, i) => (
-                    <DtcRow key={d.code + d.type + i} dtc={d} onClick={() => setSelectedDtc(d)} />
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {record.monitors && record.monitors.length > 0 && (
-              <div>
-                <SectionTitle>Emissions Readiness Monitors ({record.monitors.length})</SectionTitle>
-                <div className="grid grid-cols-2 gap-2">
-                  {record.monitors.map(m => (
-                    <Card key={m.id} className="p-2 text-xs flex items-center justify-between">
-                      <span className="text-slate-300 truncate mr-1">{m.name}</span>
-                      <Chip tone={m.status === 'ready' ? 'ok' : m.status === 'not_ready' ? 'bad' : 'default'}>
-                        {m.status === 'ready' ? 'Ready' : m.status === 'not_ready' ? 'Incomplete' : 'N/A'}
-                      </Chip>
-                    </Card>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {record.freezeFrame && (
-              <div>
-                <SectionTitle>Freeze Frame Data ({record.freezeFrame.dtc})</SectionTitle>
-                <Card className="space-y-1.5 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Triggering Code</span>
-                    <span className="font-mono font-bold text-amber-400">{record.freezeFrame.dtc}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">RPM at Freeze</span>
-                    <span className="text-white">{record.freezeFrame.rpm} RPM</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Speed at Freeze</span>
-                    <span className="text-white">{record.freezeFrame.speed} mph</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Coolant Temp</span>
-                    <span className="text-white">{record.freezeFrame.coolantTempF}°F</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Engine Load</span>
-                    <span className="text-white">{record.freezeFrame.engineLoadPct}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Short-Term Fuel Trim</span>
-                    <span className="text-white">{record.freezeFrame.stftBank1Pct}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Long-Term Fuel Trim</span>
-                    <span className="text-white">{record.freezeFrame.ltftBank1Pct}%</span>
-                  </div>
-                </Card>
-              </div>
-            )}
-
-            <div>
-              <SectionTitle>Delete Drive</SectionTitle>
-              <Card className="space-y-3 border-red-500/30 bg-red-500/[0.04]">
-                <p className="text-xs text-slate-400">
-                  Permanently remove this drive record from device storage.
-                </p>
-                {confirmDelete ? (
-                  <div className="flex gap-2">
-                    <Button
-                      variant="solidDanger"
-                      size="sm"
-                      block
-                      onClick={() => onDelete(record.id)}
-                    >
-                      Confirm Delete
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => setConfirmDelete(false)}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                ) : (
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    block
-                    icon={<Trash2 className="h-4 w-4" />}
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    Delete this Drive
-                  </Button>
-                )}
-              </Card>
-            </div>
-          </div>
-        )}
       </div>
       </Sheet>
+
+      {sharing && (
+        <Sheet title="Share this drive" subtitle={driveTitle(record.startTime)} onClose={() => setSharing(false)}>
+          <div className="space-y-4 pb-3">
+            <ListGroup>
+              <ListRow title="Health report" subtitle="Codes, readiness and notes" onClick={() => { setSharing(false); onBuildReport(record); }} />
+              <ListRow title="Drive data PDF" subtitle={exportingPdf ? 'Making the PDF…' : 'Charts and findings'} onClick={() => { void exportDataPdf(); }} />
+              <ListRow title="Spreadsheet (CSV)" subtitle="Every reading, one row each" onClick={() => { void exportCsv(); }} />
+              <ListRow title="Raw data (JSON)" onClick={() => { void exportJson(); }} />
+            </ListGroup>
+          </div>
+        </Sheet>
+      )}
+
+      {onDelete && confirmDelete && (
+        <Sheet
+          title="Delete this drive?"
+          subtitle={driveTitle(record.startTime)}
+          onClose={() => setConfirmDelete(false)}
+          footer={
+            <div className="grid grid-cols-2 gap-3">
+              <Button onClick={() => setConfirmDelete(false)}>Cancel</Button>
+              <Button variant="solidDanger" onClick={() => onDelete(record.id)}>{driveEvents.length ? 'Delete both' : 'Delete drive'}</Button>
+            </div>
+          }
+        >
+          <p className="text-sm text-ink2">
+            {driveEvents.length
+              ? `This permanently removes the drive and its ${driveEvents.length} mark${driveEvents.length === 1 ? '' : 's'}, with their voice notes.`
+              : 'This permanently removes the drive from this phone.'}
+          </p>
+        </Sheet>
+      )}
+
+      {eventId && <EventDetailSheet id={eventId} onClose={() => setEventId(null)} />}
 
       {selectedDtc && (
         <DtcDetailSheet
           dtc={selectedDtc}
           freezeFrame={record.freezeFrame ?? null}
           onClose={() => setSelectedDtc(null)}
+          savedDrive
         />
       )}
     </>

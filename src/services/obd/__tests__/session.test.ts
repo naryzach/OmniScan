@@ -160,7 +160,7 @@ describe('diagnostics while streaming', () => {
     expect(scan.supported?.has('010C')).toBe(true);
     expect(scan.supported?.has('0110')).toBe(true);
     expect(scan.readiness?.milActive).toBe(true);
-    // polling goes on afterwards
+    // polling goes on afterward
     const before = r.pids['010C'];
     r.emu().setThrottle(60);
     await waitFor(() => r.pids['010C'] !== before, 3000, 'rpm to change');

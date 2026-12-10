@@ -1,8 +1,31 @@
 import { ReadinessMonitor, VehicleProfile } from '../types/obd';
+import type { DriveRecord } from '../services/storage/sessionStorage';
 import { PID_DEFINITIONS, PidDefinition } from '../services/obd/pidDefinitions';
 
 export function vehicleName(v: VehicleProfile): string {
   return [v.year, v.make, v.model].filter(Boolean).join(' ');
+}
+
+/** The car in as few characters as will tell it apart, such as "'04 Civic". */
+export function carTag(v: VehicleProfile): string {
+  const name = v.model?.split(' ')[0] || v.make || '';
+  if (!name) return '';
+  return v.year ? `'${v.year.slice(-2)} ${name}` : name;
+}
+
+/** In words, what a drive never saved: early versions of the app recorded less. */
+export function notRecorded(r: DriveRecord): string[] {
+  const s = r.stats;
+  return [
+    s.distanceMiles === undefined && 'distance',
+    s.driveTimeSeconds === undefined && 'driving and idle time',
+    // with samples to count from, the drive page works these out
+    s.hardBrakingCount === undefined && r.samples.length < 5 && 'hard stops and quick starts',
+    r.milActive === undefined && 'check engine light',
+    r.dtcCount > 0 && !r.dtcs?.length && 'which codes were set',
+    r.dtcs?.some(d => d.guideNotRecorded) && 'code repair details',
+    !r.monitors?.length && 'emissions readiness',
+  ].filter((x): x is string => !!x);
 }
 
 export function formatPid(def: PidDefinition, value: number | undefined): string {
@@ -13,6 +36,18 @@ export function formatPid(def: PidDefinition, value: number | undefined): string
   }
   if (Number.isInteger(value)) return value.toLocaleString();
   return Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(def.unit === 'V' || def.unit === 'λ' ? 2 : 1);
+}
+
+/** When a drive happened, short enough for a title. */
+export function driveTitle(ts: number): string {
+  const d = new Date(ts);
+  return `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+}
+
+/** Length of a recording as m:ss. */
+export function clock(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 export function timeAgo(ts: number | null): string {

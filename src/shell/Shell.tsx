@@ -1,40 +1,70 @@
 import React, { useEffect } from 'react';
-import { Home, AlertTriangle, Activity, ClipboardCheck, MoreHorizontal, CheckCircle2, Info, XCircle } from 'lucide-react';
+import { Car, AlertTriangle, Activity, History, Gauge, CheckCircle2, Info, XCircle, Moon, Unplug, Loader2 } from 'lucide-react';
 import { cn } from '../utils/cn';
-import { Logo } from '../ui/widgets';
 import { ObdSnapshot, Toast, obd } from '../state/obdController';
 
-export type TabId = 'home' | 'codes' | 'live' | 'monitors' | 'more';
+export type TabId = 'car' | 'codes' | 'drive' | 'data' | 'history';
 
-const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
-  { id: 'home', label: 'Home', icon: <Home className="h-[22px] w-[22px]" /> },
-  { id: 'codes', label: 'Codes', icon: <AlertTriangle className="h-[22px] w-[22px]" /> },
-  { id: 'live', label: 'Live', icon: <Activity className="h-[22px] w-[22px]" /> },
-  { id: 'monitors', label: 'Monitors', icon: <ClipboardCheck className="h-[22px] w-[22px]" /> },
-  { id: 'more', label: 'More', icon: <MoreHorizontal className="h-[22px] w-[22px]" /> },
-];
+const SIDE_TABS: Record<'car' | 'codes' | 'data' | 'history', { label: string; icon: React.ReactNode }> = {
+  car: { label: 'Car', icon: <Car className="h-6 w-6" /> },
+  codes: { label: 'Codes', icon: <AlertTriangle className="h-6 w-6" /> },
+  data: { label: 'Data', icon: <Activity className="h-6 w-6" /> },
+  history: { label: 'History', icon: <History className="h-6 w-6" /> },
+};
 
-export const BottomNav: React.FC<{ active: TabId; onChange: (t: TabId) => void; codeCount: number }> = ({ active, onChange, codeCount }) => (
-  <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-800 bg-[#0a0f19]/95 backdrop-blur pb-safe" aria-label="Main">
-    <div className="mx-auto flex max-w-3xl">
-      {TABS.map(t => (
+/** Two tabs, the raised Drive button, two more tabs. */
+export const BottomNav: React.FC<{ active: TabId; onChange: (t: TabId) => void; codeCount: number; quiet?: boolean }> = ({ active, onChange, codeCount, quiet }) => {
+  const item = (id: keyof typeof SIDE_TABS) => (
+    <button
+      key={id}
+      onClick={() => onChange(id)}
+      aria-current={active === id ? 'page' : undefined}
+      className={cn('flex h-full flex-col items-center justify-center gap-1 text-xs font-semibold', active === id ? 'text-accent' : 'text-sub')}
+    >
+      <span className="relative">
+        {SIDE_TABS[id].icon}
+        {id === 'codes' && codeCount > 0 && (
+          <span className="absolute -right-2.5 -top-1 min-w-[18px] rounded-full bg-red-600 px-1 text-center text-[10px] font-bold leading-[18px] text-white">{codeCount}</span>
+        )}
+      </span>
+      {SIDE_TABS[id].label}
+    </button>
+  );
+  return (
+    <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface pb-safe" aria-label="Main">
+      <div className="relative mx-auto grid max-w-3xl grid-cols-[1fr_1fr_84px_1fr_1fr]" style={{ height: 'var(--nav-h)' }}>
+        {item('car')}
+        {item('codes')}
+        <span />
+        {item('data')}
+        {item('history')}
         <button
-          key={t.id}
-          onClick={() => onChange(t.id)}
-          aria-current={active === t.id ? 'page' : undefined}
-          className={cn('relative flex h-16 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors', active === t.id ? 'text-cyan-300' : 'text-slate-400')}
+          onClick={() => onChange('drive')}
+          aria-label="Drive"
+          aria-current={active === 'drive' ? 'page' : undefined}
+          // gray while nothing is coming from the car
+          className={cn('absolute -top-6 left-1/2 flex h-[66px] w-[66px] -translate-x-1/2 items-center justify-center rounded-full border-[6px] border-surface shadow-lg shadow-black/20', quiet ? 'bg-faint text-white' : 'bg-accent text-onaccent active:bg-accent/80')}
         >
-          <span className={cn('relative flex h-7 w-12 items-center justify-center rounded-full transition-colors', active === t.id && 'bg-cyan-500/15')}>
-            {t.icon}
-            {t.id === 'codes' && codeCount > 0 && (
-              <span className="absolute -top-0.5 right-1 min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] font-bold leading-[18px] text-white">{codeCount}</span>
-            )}
-          </span>
-          {t.label}
+          {/* Gauge arc center sits at y=14 in its 24x24 viewBox (2/24 = 8.33% below center) */}
+          <Gauge className="h-7 w-7 -translate-y-[8.33%]" />
         </button>
-      ))}
+        <span aria-hidden="true" className={cn('pointer-events-none absolute bottom-[9px] left-1/2 -translate-x-1/2 text-xs font-bold', active === 'drive' ? 'text-accent' : 'text-sub')}>
+          Drive
+        </span>
+      </div>
+    </nav>
+  );
+};
+
+/** The title line each tab starts with. */
+export const ScreenHeader: React.FC<{ title: string; subtitle?: React.ReactNode; action?: React.ReactNode }> = ({ title, subtitle, action }) => (
+  <div className="flex items-start justify-between gap-3 px-1 pt-3">
+    <div className="min-w-0 flex-1">
+      <h1 className="line-clamp-2 text-2xl font-semibold leading-8 text-ink">{title}</h1>
+      {subtitle && <div className="text-sm text-sub">{subtitle}</div>}
     </div>
-  </nav>
+    {action}
+  </div>
 );
 
 export function connectionLabel(s: ObdSnapshot): { text: string; tone: 'off' | 'busy' | 'warn' | 'ok' } {
@@ -49,31 +79,38 @@ export function connectionLabel(s: ObdSnapshot): { text: string; tone: 'off' | '
   }
 }
 
-export const TopBar: React.FC<{ snapshot: ObdSnapshot; onOpenConnection: () => void }> = ({ snapshot, onOpenConnection }) => {
-  const c = connectionLabel(snapshot);
-  const dot = { off: 'bg-slate-500', busy: 'bg-amber-400 animate-pulse', warn: 'bg-amber-400', ok: 'bg-emerald-400' }[c.tone];
-  const v = snapshot.vehicle;
-  const vehicleName = [v.year, v.make, v.model].filter(Boolean).join(' ');
+/** Whether readings are coming in, and if not, why. */
+export type Liveness = 'live' | 'off' | 'waiting' | 'none';
+
+export function liveness(s: ObdSnapshot): Liveness {
+  if (s.link === 'ready') return s.vehicleState === 'running' || s.vehicleState === 'ignition_on' ? 'live' : s.vehicleState === 'asleep' ? 'off' : 'waiting';
+  return s.link === 'connecting' || s.link === 'reconnecting' ? 'waiting' : 'none';
+}
+
+/** Said at the top of a screen that would otherwise look live. Nothing while readings are coming in. */
+export const NoReadings: React.FC<{ s: ObdSnapshot; off?: string; action?: React.ReactNode }> = ({ s, off, action }) => {
+  const state = liveness(s);
+  if (state === 'live') return null;
+  const volts = s.link === 'ready' && s.telemetry.batteryVoltage > 0 ? `Battery ${s.telemetry.batteryVoltage.toFixed(1)} V. ` : '';
+  const [icon, title, text] =
+    state === 'off' ? [<Moon key="i" className="h-6 w-6" />, 'Car is off', `${volts}${off ?? 'Readings return when you turn the key.'}`]
+      : state === 'waiting' ? [<Loader2 key="i" className="h-6 w-6 animate-spin" />, s.link === 'reconnecting' ? 'Reconnecting…' : s.link === 'connecting' ? 'Connecting…' : 'Looking for the car…', 'No readings yet.']
+        : [<Unplug key="i" className="h-6 w-6" />, 'Not connected', 'Connect to see live readings.'];
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#0a0f19]/95 backdrop-blur pt-safe">
-      <div className="mx-auto flex h-14 max-w-3xl items-center gap-3 px-4">
-        <Logo className="h-8 w-8 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="text-[17px] font-bold leading-5 text-white">OmniScan</div>
-          {vehicleName && snapshot.link === 'ready' && <div className="truncate text-xs text-slate-400">{vehicleName}</div>}
-        </div>
-        <button
-          onClick={onOpenConnection}
-          className="flex h-9 shrink-0 items-center gap-2 rounded-full border border-slate-700 bg-slate-800/80 pl-3 pr-3.5 text-sm font-semibold text-slate-100 active:bg-slate-700"
-          aria-label={`Connection: ${c.text}. Tap for details`}
-        >
-          <span className={cn('h-2.5 w-2.5 rounded-full', dot, c.tone === 'ok' && snapshot.vehicleState === 'running' && 'pulse-ring')} />
-          {c.text}
-        </button>
-      </div>
-    </header>
+    <div role="status" className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-line px-4 py-3">
+      <span className="shrink-0 text-sub">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-base font-semibold text-ink">{title}</span>
+        <span className="block text-sm leading-snug text-sub">{text}</span>
+      </span>
+      {action}
+    </div>
   );
 };
+
+export const StatusDot: React.FC<{ tone: 'off' | 'busy' | 'warn' | 'ok' }> = ({ tone }) => (
+  <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', { off: 'bg-faint', busy: 'animate-pulse bg-warn', warn: 'bg-warn', ok: 'bg-ok' }[tone])} />
+);
 
 export const ToastHost: React.FC<{ toast: Toast | null }> = ({ toast }) => {
   useEffect(() => {
@@ -82,19 +119,16 @@ export const ToastHost: React.FC<{ toast: Toast | null }> = ({ toast }) => {
     return () => clearTimeout(id);
   }, [toast?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!toast) return null;
-  const style = {
-    info: 'border-cyan-500/40 bg-[#0c2230] text-cyan-100',
-    success: 'border-emerald-500/40 bg-[#0b2a22] text-emerald-100',
-    warning: 'border-amber-500/40 bg-[#2b2210] text-amber-100',
-    error: 'border-red-500/40 bg-[#2c1216] text-red-100',
-  }[toast.kind];
-  const icon = toast.kind === 'success' ? <CheckCircle2 className="h-5 w-5 shrink-0" /> : toast.kind === 'error' ? <XCircle className="h-5 w-5 shrink-0" /> : toast.kind === 'warning' ? <AlertTriangle className="h-5 w-5 shrink-0" /> : <Info className="h-5 w-5 shrink-0" />;
+  const icon = toast.kind === 'success' ? <CheckCircle2 className="h-5 w-5 shrink-0 text-ok" />
+    : toast.kind === 'error' ? <XCircle className="h-5 w-5 shrink-0 text-bad" />
+    : toast.kind === 'warning' ? <AlertTriangle className="h-5 w-5 shrink-0 text-warn" />
+    : <Info className="h-5 w-5 shrink-0 text-accent" />;
   return (
-    <div className="pointer-events-none fixed inset-x-0 z-[60] flex justify-center px-4" style={{ top: 'calc(var(--sat) + 64px)' }}>
+    <div className="pointer-events-none fixed inset-x-0 z-[60] flex justify-center px-4" style={{ top: 'calc(var(--sat) + 8px)' }}>
       <button
         onClick={() => obd.dismissToast()}
         role="status"
-        className={cn('animate-fade-in pointer-events-auto flex max-w-md items-start gap-3 rounded-2xl border px-4 py-3 text-left text-sm font-medium shadow-2xl', style)}
+        className="animate-fade-in pointer-events-auto flex max-w-md items-start gap-3 rounded-2xl border border-line bg-surface px-4 py-3 text-left text-sm font-medium text-ink shadow-xl shadow-black/20"
       >
         {icon}
         <span>{toast.text}</span>

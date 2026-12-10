@@ -4,15 +4,36 @@ An OBD-II scan tool for Android (and desktop Chrome). It talks to ELM327-compati
 
 ## What it does
 
-| Screen | What you get |
+Five tabs, each job in one place:
+
+| Tab | What you get |
 | :-- | :-- |
-| **Home** | Is the car off, ignition on or running; check engine light, emissions readiness, battery voltage, a live snapshot and the top trouble codes. |
-| **Codes** | Stored (Mode 03), pending (07) and permanent (0A) codes, freeze frame (Mode 02), clear codes (Mode 04), and a repair guide for each code: safe to drive, likely causes, step-by-step checks, DIY vs shop cost. Symptom guide for problems without a code. |
-| **Live** | RPM and speed gauges, pinned sensor tiles, a searchable list of every sensor the car supports (about 55 PIDs) and a scrolling graph. Drives are recorded automatically and can be exported as CSV. |
-| **Monitors** | I/M readiness with a smog-test verdict, and the ECU's on-board test results (Mode 06). |
-| **More** | PDF/text health report, drive history, adapter terminal, settings. |
+| **Car** | Is it all right: the check engine light, what the live readings say, a health report (PDF or text). Settings behind the gear. |
+| **Codes** | Stored (Mode 03), pending (07) and permanent (0A) codes, each with a repair guide and its freeze frame (Mode 02); emissions readiness and on-board test results (Mode 06); symptom guide; clear codes (Mode 04). |
+| **Drive** | The raised middle button: a few big numbers you choose (tap the big one to change it), outlined in amber or red when something looks wrong. The main one can be a half-circle dial with amber and red zones for that sensor. Below them, as chosen in Settings: the Mark button, a graph, a warnings list or more numbers. |
+| **Data** | Every sensor the car supports, searchable and grouped; tap one for its graph or to put it on Drive. A scrolling graph of up to six. |
+| **History** | Drives, recorded automatically, each naming its car and flagged with its main problems; analysis, charts and raw data; one Share button for report, PDF, CSV and JSON; delete at the foot of a drive's summary. Each drive holds its own marks. Up to 500 drives are kept on the phone, then the oldest go. |
+
+Light by default, with a dark look in Settings (or follow the phone), a choice of accent color, larger text, which tab opens first, and the beep and buzz when marking.
+
+Sensors and values your car does not send are left out of the screens, saved drives and reports (CSV and JSON exports keep every column); a switch in Settings shows them again, marked as not sent. When nothing is coming from the car (off, or not connected) the screens say so and step back, and the Drive button turns gray.
+
+While connected, one notification shows the car's state, any problem, the main readings, the recording time and marks (with a Mark button if switched on).
 
 OmniScan notices the car by itself: connect with the car off and it starts reading the moment the ignition comes on; it follows engine start and stop, and reconnects if Bluetooth drops. New codes appear without tapping Scan.
+
+## Marking events
+
+For things the scanner cannot see ("the heater went cold"). A mark saves the time and the sensor readings from a minute before to half a minute after; add what happened later on the drive's page under **History**, where a drive with a mark still waiting says so. Each mark belongs to one drive: it is a numbered flag on that drive's charts and PDF, is in its CSV and JSON exports and in backups, and is deleted with the drive. A mark with no saved drive is listed under the drives.
+
+| Way to mark | Voice note | Notes |
+| :-- | :-- | :-- |
+| Drive tab: one big button | Hold to talk | OmniScan on screen; can be swapped for something else in Settings |
+| Volume-down | Hold to talk | OmniScan on screen; off by default |
+| Notification button | No | Works over other apps; off by default |
+| Car or headset play/pause | No | Takes the button from music; Android keeps a held press for its assistant; off by default |
+
+The other three are switched on in Settings, and are only taken over while the ignition is on (volume-down also while the Drive tab is open). A buzz and beep confirm each mark.
 
 ## Adapters
 
@@ -54,6 +75,9 @@ src/services/obd/
                         auto-reconnect, on-demand diagnostics
 src/services/simulation/elm327Emulator.ts   fake adapter used by the tests and the demo mode
 src/state/obdController.ts                  app state (batched telemetry, drive recording)
+src/state/eventMarker.ts, events.ts         press to mark, hold for voice
+src/services/events/                        event storage, voice notes (IndexedDB), triggers
+android/.../EventTriggersPlugin.java        volume key, notification button, media button, buzz/beep
 src/screens, src/ui, src/shell              the interface
 ```
 
@@ -65,4 +89,6 @@ Tests live in `src/services/obd/__tests__`. They include the cases that used to 
 
 ## Not verified on real hardware
 
-The OBD logic is tested against a simulated adapter, not a physical one. Behaviour on a specific car or adapter (timing quirks, clone firmware) can still differ.
+The OBD logic is tested against a simulated adapter, not a physical one. Behavior on a specific car or adapter (timing quirks, clone firmware) can still differ.
+
+Event marking was tested on an Android emulator with the demo vehicle. Not yet tried: a real car or headset button over Bluetooth (especially while music is playing), how audible the beep is in a car, and how a voice note sounds with road noise.

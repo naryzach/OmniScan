@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { X, Loader2 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, Loader2, ChevronDown } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { pushBackHandler } from './backStack';
 
@@ -7,28 +8,21 @@ import { pushBackHandler } from './backStack';
 
 type Tone = 'default' | 'ok' | 'warn' | 'bad' | 'info';
 
-const TONE_BORDER: Record<Tone, string> = {
-  default: 'border-slate-800',
-  ok: 'border-emerald-500/30',
-  warn: 'border-amber-500/30',
-  bad: 'border-red-500/35',
-  info: 'border-cyan-500/30',
-};
 const TONE_BG: Record<Tone, string> = {
-  default: 'bg-slate-900/70',
-  ok: 'bg-emerald-500/[0.06]',
-  warn: 'bg-amber-500/[0.06]',
-  bad: 'bg-red-500/[0.07]',
-  info: 'bg-cyan-500/[0.06]',
+  default: 'bg-surface',
+  ok: 'bg-ok/10',
+  warn: 'bg-warn/10',
+  bad: 'bg-bad/10',
+  info: 'bg-accent/10',
 };
 
 export const Card: React.FC<React.HTMLAttributes<HTMLDivElement> & { tone?: Tone }> = ({ tone = 'default', className, ...rest }) => (
-  <div className={cn('rounded-2xl border p-4', TONE_BORDER[tone], TONE_BG[tone], className)} {...rest} />
+  <div className={cn('rounded-2xl p-4', TONE_BG[tone], className)} {...rest} />
 );
 
 export const SectionTitle: React.FC<{ children: React.ReactNode; action?: React.ReactNode; className?: string }> = ({ children, action, className }) => (
   <div className={cn('flex items-center justify-between gap-3 px-1 mb-2', className)}>
-    <h2 className="text-[13px] font-semibold uppercase tracking-wider text-slate-400">{children}</h2>
+    <h2 className="text-sm font-semibold text-sub">{children}</h2>
     {action}
   </div>
 );
@@ -36,11 +30,11 @@ export const SectionTitle: React.FC<{ children: React.ReactNode; action?: React.
 // ---- Button -------------------------------------------------------------------------------
 
 const BTN: Record<string, string> = {
-  primary: 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 active:bg-cyan-600 shadow-lg shadow-cyan-500/20',
-  secondary: 'bg-slate-800 text-slate-100 hover:bg-slate-700 active:bg-slate-900 border border-slate-700',
-  ghost: 'text-cyan-300 hover:bg-cyan-500/10 active:bg-cyan-500/20',
-  danger: 'bg-red-500/15 text-red-300 border border-red-500/40 hover:bg-red-500/25 active:bg-red-500/30',
-  solidDanger: 'bg-red-500 text-white hover:bg-red-400 active:bg-red-600',
+  primary: 'bg-accent text-onaccent active:bg-accent/80',
+  secondary: 'bg-surface2 text-ink active:bg-line',
+  ghost: 'text-accent active:bg-accent/10',
+  danger: 'bg-bad/10 text-bad active:bg-bad/20',
+  solidDanger: 'bg-red-600 text-white active:bg-red-700',
 };
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -75,7 +69,7 @@ export const IconButton: React.FC<React.ButtonHTMLAttributes<HTMLButtonElement> 
   <button
     aria-label={label}
     title={label}
-    className={cn('h-10 w-10 inline-flex items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 active:bg-slate-700 transition-colors', className)}
+    className={cn('h-10 w-10 inline-flex items-center justify-center rounded-xl text-ink2 active:bg-surface2 transition-colors', className)}
     {...rest}
   >
     {children}
@@ -85,15 +79,15 @@ export const IconButton: React.FC<React.ButtonHTMLAttributes<HTMLButtonElement> 
 // ---- Chip ---------------------------------------------------------------------------------
 
 const CHIP: Record<Tone, string> = {
-  default: 'bg-slate-800 text-slate-300 border-slate-700',
-  ok: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  warn: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-  bad: 'bg-red-500/15 text-red-300 border-red-500/30',
-  info: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  default: 'bg-surface2 text-ink2',
+  ok: 'bg-ok/10 text-ok',
+  warn: 'bg-warn/10 text-warn',
+  bad: 'bg-bad/10 text-bad',
+  info: 'bg-accent/10 text-accent',
 };
 
 export const Chip: React.FC<{ tone?: Tone; children: React.ReactNode; className?: string; icon?: React.ReactNode }> = ({ tone = 'default', children, className, icon }) => (
-  <span className={cn('inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap', CHIP[tone], className)}>
+  <span className={cn('inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap', CHIP[tone], className)}>
     {icon}
     {children}
   </span>
@@ -108,7 +102,7 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
   className?: string;
 }) {
   return (
-    <div role="tablist" className={cn('flex gap-1 rounded-xl bg-slate-900 border border-slate-800 p-1', className)}>
+    <div role="tablist" className={cn('flex', className)}>
       {options.map(o => (
         <button
           key={o.id}
@@ -116,16 +110,41 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
           aria-selected={value === o.id}
           onClick={() => onChange(o.id)}
           className={cn(
-            'flex-1 min-w-0 h-9 rounded-lg text-[13px] font-semibold transition-colors inline-flex items-center justify-center gap-1 px-1',
-            value === o.id ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'
+            'flex-1 min-w-0 h-11 text-[15px] font-semibold transition-colors inline-flex items-center justify-center gap-1 px-1 border-b-[3px]',
+            value === o.id ? 'border-accent text-accent' : 'border-line text-sub'
           )}
         >
           <span className="truncate">{o.label}</span>
           {o.badge !== undefined && o.badge !== 0 && (
-            <span className={cn('rounded-full px-1.5 text-[10px] leading-4', value === o.id ? 'bg-cyan-500 text-slate-950' : 'bg-slate-800 text-slate-300')}>{o.badge}</span>
+            <span className={cn('rounded-full px-1.5 text-[10px] leading-4', value === o.id ? 'bg-accent text-onaccent' : 'bg-surface2 text-sub')}>{o.badge}</span>
           )}
         </button>
       ))}
+    </div>
+  );
+}
+
+// ---- Dropdown -----------------------------------------------------------------------------
+
+/** One choice from a list: takes one line however many options there are. */
+export function Dropdown<T extends string>({ label, value, onChange, options, className }: {
+  label: string;
+  value: T;
+  onChange: (v: T) => void;
+  options: { id: T; label: string }[];
+  className?: string;
+}) {
+  return (
+    <div className={cn('relative min-w-0', className)}>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={e => onChange(e.target.value as T)}
+        className="h-11 w-full appearance-none truncate rounded-xl border border-line bg-surface pl-3.5 pr-10 text-[15px] font-semibold text-ink focus:border-accent focus:outline-none"
+      >
+        {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+      </select>
+      <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sub" />
     </div>
   );
 }
@@ -138,7 +157,7 @@ export const Switch: React.FC<{ checked: boolean; onChange: (v: boolean) => void
     aria-checked={checked}
     aria-label={label}
     onClick={() => onChange(!checked)}
-    className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', checked ? 'bg-cyan-500' : 'bg-slate-700')}
+    className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', checked ? 'bg-accent' : 'bg-faint')}
   >
     <span className={cn('absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform', checked && 'translate-x-5')} />
   </button>
@@ -160,14 +179,14 @@ export const ListRow: React.FC<{
       onClick={onClick}
       className={cn(
         'w-full flex items-center gap-3 px-4 py-3 text-left',
-        onClick && 'hover:bg-slate-800/60 active:bg-slate-800 transition-colors',
-        tone === 'bad' && 'text-red-200'
+        onClick && 'active:bg-surface2 transition-colors',
+        tone === 'bad' && 'text-bad'
       )}
     >
-      {icon && <span className="shrink-0 text-cyan-300">{icon}</span>}
+      {icon && <span className="shrink-0 text-accent">{icon}</span>}
       <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium text-slate-100 truncate">{title}</span>
-        {subtitle && <span className="block text-[13px] text-slate-400 truncate">{subtitle}</span>}
+        <span className="text-base leading-snug text-ink line-clamp-2">{title}</span>
+        {subtitle && <span className="text-[13px] leading-snug text-sub line-clamp-2">{subtitle}</span>}
       </span>
       {right}
     </Tag>
@@ -175,29 +194,29 @@ export const ListRow: React.FC<{
 };
 
 export const ListGroup: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className }) => (
-  <div className={cn('rounded-2xl border border-slate-800 bg-slate-900/70 divide-y divide-slate-800 overflow-hidden', className)}>{children}</div>
+  <div className={cn('rounded-2xl bg-surface divide-y divide-line overflow-hidden', className)}>{children}</div>
 );
 
 export const Stat: React.FC<{ label: string; value: React.ReactNode; unit?: string; tone?: Tone; sub?: string; className?: string }> = ({ label, value, unit, tone = 'default', sub, className }) => {
   const valLen = typeof value === 'string' || typeof value === 'number' ? String(value).length : 0;
   const valueSize = valLen >= 4 ? 'text-lg sm:text-xl' : 'text-xl sm:text-2xl';
   return (
-    <div className={cn('rounded-2xl border px-2.5 py-2.5 sm:p-3 min-w-0', TONE_BORDER[tone], TONE_BG[tone], className)}>
-      <div className="text-xs font-medium text-slate-400 truncate">{label}</div>
+    <div className={cn('rounded-2xl border-2 px-2.5 py-2 sm:p-3 min-w-0', TONE_BG[tone], tone === 'bad' ? 'border-bad/70' : tone === 'warn' ? 'border-warn/70' : 'border-transparent', className)}>
+      <div className="text-xs font-medium text-sub truncate">{label}</div>
       <div className="mt-1 flex items-baseline gap-1 min-w-0">
-        <span className={cn(valueSize, 'font-bold tabular-nums leading-tight text-white whitespace-nowrap')}>{value}</span>
-        {unit && <span className="text-[11px] sm:text-xs text-slate-400 shrink-0">{unit}</span>}
+        <span className={cn(valueSize, 'font-semibold tabular-nums leading-tight whitespace-nowrap', tone === 'bad' ? 'text-bad' : tone === 'warn' ? 'text-warn' : 'text-ink')}>{value}</span>
+        {unit && <span className="text-[11px] sm:text-xs text-sub shrink-0">{unit}</span>}
       </div>
-      {sub && <div className="mt-0.5 text-xs text-slate-400 truncate">{sub}</div>}
+      {sub && <div className="mt-0.5 text-xs text-sub truncate">{sub}</div>}
     </div>
   );
 };
 
 export const EmptyState: React.FC<{ icon: React.ReactNode; title: string; text?: string; action?: React.ReactNode }> = ({ icon, title, text, action }) => (
   <div className="flex flex-col items-center text-center px-6 py-10 gap-3">
-    <div className="h-14 w-14 rounded-2xl bg-slate-800/80 flex items-center justify-center text-slate-400">{icon}</div>
-    <div className="text-base font-semibold text-slate-100">{title}</div>
-    {text && <p className="text-sm text-slate-400 max-w-xs">{text}</p>}
+    <div className="h-14 w-14 rounded-2xl bg-surface2 flex items-center justify-center text-sub">{icon}</div>
+    <div className="text-base font-semibold text-ink">{title}</div>
+    {text && <p className="text-sm text-sub max-w-xs">{text}</p>}
     {action}
   </div>
 );
@@ -241,15 +260,21 @@ export const Sheet: React.FC<{
   children: React.ReactNode;
   footer?: React.ReactNode;
   tall?: boolean;
-}> = ({ title, subtitle, onClose, children, footer, tall }) => {
+  /** one button beside the close button */
+  action?: React.ReactNode;
+}> = ({ title, subtitle, onClose, children, footer, tall, action }) => {
   const closeRef = React.useRef(onClose);
   closeRef.current = onClose;
 
   useEffect(() => pushBackHandler(() => closeRef.current()), []);
 
+  const rootRef = React.useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeRef.current();
+      // only the top-most sheet answers Escape
+      const open = document.querySelectorAll('[data-sheet]');
+      if (e.key === 'Escape' && open[open.length - 1] === rootRef.current) closeRef.current();
     };
     window.addEventListener('keydown', onKey);
     acquireBodyScrollLock();
@@ -259,12 +284,14 @@ export const Sheet: React.FC<{
     };
   }, []);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-label={title}>
+  // Rendered into <body>: inside a screen, an animated (transformed) parent would otherwise become the
+  // reference box for "fixed", leaving the sheet floating over part of the page.
+  return createPortal(
+    <div ref={rootRef} data-sheet className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/70" onClick={onClose} />
       <div
         className={cn(
-          'animate-sheet relative flex w-full flex-col bg-[#0d1320] border border-slate-800 shadow-2xl',
+          'animate-sheet relative flex w-full flex-col bg-bg shadow-2xl',
           'rounded-t-3xl sm:rounded-3xl sm:max-w-2xl',
           tall ? 'h-[92%] sm:h-[85%]' : 'max-h-[92%] sm:max-h-[85%]'
         )}
@@ -272,11 +299,14 @@ export const Sheet: React.FC<{
       >
         <div className="flex items-start justify-between gap-3 px-4 pt-3 pb-2 shrink-0">
           <div className="min-w-0 pt-1">
-            <div className="mx-auto sm:hidden absolute left-1/2 -translate-x-1/2 top-1.5 h-1 w-10 rounded-full bg-slate-700" />
-            <h2 className="text-lg font-bold text-white truncate">{title}</h2>
-            {subtitle && <p className="text-sm text-slate-400 truncate">{subtitle}</p>}
+            <div className="mx-auto sm:hidden absolute left-1/2 -translate-x-1/2 top-1.5 h-1 w-10 rounded-full bg-line" />
+            <h2 className="line-clamp-2 text-xl font-semibold leading-snug text-ink">{title}</h2>
+            {subtitle && <p className="text-sm text-sub line-clamp-2">{subtitle}</p>}
           </div>
-          <IconButton label="Close" onClick={onClose}><X className="h-5 w-5" /></IconButton>
+          <div className="flex shrink-0 items-center gap-1">
+            {action}
+            <IconButton label="Close" onClick={onClose}><X className="h-5 w-5" /></IconButton>
+          </div>
         </div>
         <div
           className="flex-1 overflow-y-auto px-4 pb-4 min-h-0"
@@ -284,17 +314,18 @@ export const Sheet: React.FC<{
         >
           {children}
         </div>
-        {footer && <div className="shrink-0 border-t border-slate-800 px-4 pt-3 pb-safe pb-3 bg-[#0d1320] rounded-b-3xl">{footer}</div>}
+        {footer && <div className="shrink-0 border-t border-line px-4 pt-3 pb-safe pb-3 bg-surface sm:rounded-b-3xl">{footer}</div>}
         {!footer && <div className="pb-safe" />}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
-export const Spinner: React.FC<{ className?: string }> = ({ className }) => <Loader2 className={cn('h-5 w-5 animate-spin text-cyan-300', className)} />;
+export const Spinner: React.FC<{ className?: string }> = ({ className }) => <Loader2 className={cn('h-5 w-5 animate-spin text-accent', className)} />;
 
-/** Colour for a value that has not been refreshed recently. */
+/** Color for a value that has not been refreshed recently. */
 export function staleClass(ageMs: number | undefined): string {
-  if (ageMs === undefined) return 'text-slate-600';
-  return ageMs > 8000 ? 'text-slate-500' : 'text-white';
+  if (ageMs === undefined) return 'text-faint';
+  return ageMs > 8000 ? 'text-sub' : 'text-ink';
 }

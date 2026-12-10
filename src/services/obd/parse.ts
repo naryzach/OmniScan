@@ -234,7 +234,7 @@ export function parseReadinessMonitors(raw: string | string[]): ReadinessResult 
     monitors.push(
       { id: 'catalyst', name: 'Catalyst', status: nonCont(0x01), description: 'Catalytic converter efficiency', isContinuous: false },
       { id: 'heated_catalyst', name: 'Heated Catalyst', status: nonCont(0x02), description: 'Catalyst heater system', isContinuous: false },
-      { id: 'evap', name: 'EVAP System', status: nonCont(0x04), description: 'Fuel vapour leak test', isContinuous: false },
+      { id: 'evap', name: 'EVAP System', status: nonCont(0x04), description: 'Fuel vapor leak test', isContinuous: false },
       { id: 'sec_air', name: 'Secondary Air', status: nonCont(0x08), description: 'Fresh-air injection to exhaust', isContinuous: false },
       { id: 'ac', name: 'A/C Refrigerant', status: nonCont(0x10), description: 'Air-conditioning system', isContinuous: false },
       { id: 'o2', name: 'Oxygen Sensor', status: nonCont(0x20), description: 'O2 sensor response and signal', isContinuous: false },

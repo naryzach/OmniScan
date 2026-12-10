@@ -5,11 +5,33 @@ import { DriveRecord, SessionStorage, TelemetrySample } from '../services/storag
  * Records a drive: it starts when the engine starts and is saved by itself when the car is switched
  * off or the adapter is disconnected, so data is not lost when nobody taps "save".
  */
+/**
+ * Rolling-window thresholds for driving-event detection.
+ * Measuring over ~1.0–2.5 s with a minimum total speed change avoids false triggers from
+ * integer-mph OBD quantization over 300 ms intervals, and the 5 s cooldown ensures a single
+ * stop or launch is counted once instead of once per sample.
+ */
+/** Which rule counted a drive's stops and starts. Change it when the thresholds below change. */
+export const EVENT_RULE = 2;
+export const EVENT_WINDOW_MIN_SEC = 1.0;
+export const EVENT_WINDOW_TARGET_SEC = 1.5;
+export const EVENT_WINDOW_MAX_SEC = 2.5;
+export const EVENT_COOLDOWN_MS = 5000;
+export const HARD_BRAKE_MPH_PER_SEC = -9.0;
+export const HARD_BRAKE_MIN_DROP_MPH = 10;
+export const HARD_BRAKE_MIN_START_MPH = 15;
+export const RAPID_ACCEL_MPH_PER_SEC = 8.5;
+export const RAPID_ACCEL_MIN_GAIN_MPH = 10;
+export const RAPID_ACCEL_MIN_END_MPH = 15;
+
 export class DriveRecorder {
   public samples: TelemetrySample[] = [];
   private startedAt = 0;
   private lastSampleAt = 0;
   private lastSpeedMph = 0;
+  private speedWindow: { t: number; v: number }[] = [];
+  private lastHardBrakeAt = 0;
+  private lastRapidAccelAt = 0;
   private peakRpm = 0;
   private topSpeed = 0;
   private minCoolant = 0;
@@ -18,6 +40,8 @@ export class DriveRecorder {
   private battery: number[] = [];
   private minBattery = 0;
   private maxBattery = 0;
+  private keyOffBatteryVolts?: number;
+  private crankMinVolts?: number;
   private loadSum = 0;
   private maxLoad = 0;
   private throttleSum = 0;
@@ -33,27 +57,66 @@ export class DriveRecorder {
   private ambientAirTempF?: number;
   private baroPressureKpa?: number;
   private engineRunTimeSec?: number;
+  /** sensors that have answered during this drive, and those the car says it has */
+  private answered = new Set<string>();
+  private supported = new Set<string>();
+  private seenDtcs = new Map<string, DTC>();
   private active = false;
 
   public get isActive() { return this.active; }
   public get startTime() { return this.startedAt; }
 
-  public begin() {
+  /** Records any DTCs seen at any point during the active drive so transient/pending codes are not lost. */
+  public recordDtcs(dtcs: DTC[]) {
+    if (!this.active) return;
+    for (const d of dtcs) {
+      this.seenDtcs.set(`${d.code}:${d.type}`, d);
+    }
+  }
+
+  /** Clears recorded DTC history (e.g. when the user explicitly clears codes mid-drive). */
+  public clearRecordedDtcs() {
+    this.seenDtcs.clear();
+  }
+
+  public begin(keyOffBatteryVolts?: number) {
     if (this.active) return;
     this.active = true;
     this.samples = [];
+    this.seenDtcs.clear();
     this.startedAt = Date.now();
     this.lastSampleAt = 0;
     this.lastSpeedMph = 0;
+    this.speedWindow = [];
+    this.lastHardBrakeAt = 0;
+    this.lastRapidAccelAt = 0;
     this.peakRpm = this.topSpeed = this.minCoolant = this.maxCoolant = this.coolantSum = 0;
     this.battery = [];
     this.minBattery = this.maxBattery = 0;
+    this.keyOffBatteryVolts = keyOffBatteryVolts && keyOffBatteryVolts > 0 ? Number(keyOffBatteryVolts.toFixed(1)) : undefined;
+    this.crankMinVolts = undefined;
     this.loadSum = this.maxLoad = this.throttleSum = this.maxThrottle = 0;
     this.distanceMiles = this.idleTimeSeconds = this.driveTimeSeconds = 0;
     this.hardBrakingCount = this.rapidAccelCount = 0;
     this.milSeen = false;
     this.fuelLevelStartPct = this.fuelLevelEndPct = undefined;
     this.ambientAirTempF = this.baroPressureKpa = this.engineRunTimeSec = undefined;
+    this.answered.clear();
+    this.supported.clear();
+  }
+
+  /** Saves a rested / engine-off voltage if none was recorded before start. */
+  public noteKeyOffVoltage(volts: number) {
+    if (!this.active || volts <= 0) return;
+    if (this.keyOffBatteryVolts === undefined) {
+      this.keyOffBatteryVolts = Number(volts.toFixed(1));
+    }
+  }
+
+  public noteReadings(answered: Iterable<string>, supported?: Iterable<string> | null) {
+    if (!this.active) return;
+    for (const code of answered) this.answered.add(code);
+    for (const code of supported ?? []) this.supported.add(code);
   }
 
   public sample(t: VehicleTelemetry) {
@@ -70,10 +133,49 @@ export class DriveRecorder {
       } else if (t.rpm > 0) {
         this.idleTimeSeconds += dtSec;
       }
-      const accel = (t.speedMph - this.lastSpeedMph) / dtSec;
-      if (accel < -7.0) this.hardBrakingCount++;
-      else if (accel > 7.0) this.rapidAccelCount++;
     }
+
+    // Rolling ~1.5 s window for hard-brake and rapid-accel detection (immune to 0.3 s quantization spikes)
+    this.speedWindow.push({ t: now, v: t.speedMph });
+    const cutoff = now - (EVENT_WINDOW_MAX_SEC + 0.5) * 1000;
+    while (this.speedWindow.length > 0 && this.speedWindow[0].t < cutoff) {
+      this.speedWindow.shift();
+    }
+    let ref: { t: number; v: number } | null = null;
+    let bestErr = Infinity;
+    for (const pt of this.speedWindow) {
+      const dt = (now - pt.t) / 1000;
+      if (dt >= EVENT_WINDOW_MIN_SEC && dt <= EVENT_WINDOW_MAX_SEC) {
+        const err = Math.abs(dt - EVENT_WINDOW_TARGET_SEC);
+        if (err < bestErr) {
+          bestErr = err;
+          ref = pt;
+        }
+      }
+    }
+    if (ref) {
+      const dt = (now - ref.t) / 1000;
+      const dv = t.speedMph - ref.v;
+      const rate = dv / dt;
+      if (
+        rate <= HARD_BRAKE_MPH_PER_SEC &&
+        dv <= -HARD_BRAKE_MIN_DROP_MPH &&
+        ref.v >= HARD_BRAKE_MIN_START_MPH &&
+        now - this.lastHardBrakeAt >= EVENT_COOLDOWN_MS
+      ) {
+        this.hardBrakingCount++;
+        this.lastHardBrakeAt = now;
+      } else if (
+        rate >= RAPID_ACCEL_MPH_PER_SEC &&
+        dv >= RAPID_ACCEL_MIN_GAIN_MPH &&
+        t.speedMph >= RAPID_ACCEL_MIN_END_MPH &&
+        now - this.lastRapidAccelAt >= EVENT_COOLDOWN_MS
+      ) {
+        this.rapidAccelCount++;
+        this.lastRapidAccelAt = now;
+      }
+    }
+
     this.lastSampleAt = now;
     this.lastSpeedMph = t.speedMph;
 
@@ -88,6 +190,11 @@ export class DriveRecorder {
       this.battery.push(t.batteryVoltage);
       this.minBattery = this.minBattery === 0 ? t.batteryVoltage : Math.min(this.minBattery, t.batteryVoltage);
       this.maxBattery = Math.max(this.maxBattery, t.batteryVoltage);
+      if (now - this.startedAt < 10_000 && t.batteryVoltage < 12.6) {
+        this.crankMinVolts = this.crankMinVolts === undefined
+          ? Number(t.batteryVoltage.toFixed(1))
+          : Math.min(this.crankMinVolts, Number(t.batteryVoltage.toFixed(1)));
+      }
     }
     if (t.milActive) this.milSeen = true;
     this.loadSum += t.engineLoadPct;
@@ -144,8 +251,17 @@ export class DriveRecorder {
     const endTime = Date.now();
     const ms = endTime - this.startedAt;
     const avg = (a: number[]) => (a.length ? Number((a.reduce((x, y) => x + y, 0) / a.length).toFixed(1)) : 0);
-    const dtcs = Array.isArray(dtcsOrCount) ? [...dtcsOrCount] : undefined;
-    const dtcCount = Array.isArray(dtcsOrCount) ? dtcsOrCount.length : dtcsOrCount;
+    let dtcs: DTC[] | undefined;
+    if (Array.isArray(dtcsOrCount)) {
+      const merged = new Map<string, DTC>(this.seenDtcs);
+      for (const d of dtcsOrCount) {
+        merged.set(`${d.code}:${d.type}`, d);
+      }
+      dtcs = Array.from(merged.values());
+    } else if (this.seenDtcs.size > 0) {
+      dtcs = Array.from(this.seenDtcs.values());
+    }
+    const dtcCount = dtcs ? dtcs.length : (typeof dtcsOrCount === 'number' ? dtcsOrCount : 0);
 
     // MIL status is strictly what the ECU commands: true, false, or undefined if never reported
     let isMil: boolean | undefined = undefined;
@@ -173,6 +289,8 @@ export class DriveRecorder {
         avgBatteryVolts: avg(this.battery),
         minBatteryVolts: this.minBattery > 0 ? Number(this.minBattery.toFixed(1)) : undefined,
         maxBatteryVolts: this.maxBattery > 0 ? Number(this.maxBattery.toFixed(1)) : undefined,
+        keyOffBatteryVolts: this.keyOffBatteryVolts,
+        crankMinVolts: this.crankMinVolts,
         avgEngineLoadPct: Math.round(this.loadSum / this.samples.length),
         maxEngineLoadPct: this.maxLoad,
         avgThrottlePosPct: Math.round(this.throttleSum / this.samples.length),
@@ -180,14 +298,17 @@ export class DriveRecorder {
         distanceMiles: Number(this.distanceMiles.toFixed(2)),
         idleTimeSeconds: Math.round(this.idleTimeSeconds),
         driveTimeSeconds: Math.round(this.driveTimeSeconds),
+        eventRule: EVENT_RULE,
         hardBrakingCount: this.hardBrakingCount,
         rapidAccelCount: this.rapidAccelCount,
       },
       dtcCount,
       dtcs,
       milActive: isMil,
-      distanceWithMILMiles: telemetry?.distanceWithMILMiles,
-      distanceSinceClearMiles: telemetry?.distanceSinceClearMiles,
+      // an unread value is still zero in the live numbers: keep only what the car sent
+      distanceWithMILMiles: !this.answered.size || this.answered.has('0121') ? telemetry?.distanceWithMILMiles : undefined,
+      distanceSinceClearMiles: !this.answered.size || this.answered.has('0131') ? telemetry?.distanceSinceClearMiles : undefined,
+      readings: this.answered.size ? [...new Set([...this.answered, ...this.supported])] : undefined,
       engineRunTimeSec: this.engineRunTimeSec,
       ambientAirTempF: this.ambientAirTempF,
       baroPressureKpa: this.baroPressureKpa,

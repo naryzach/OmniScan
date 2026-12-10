@@ -1,34 +1,29 @@
 import React, { useState } from 'react';
-import { ScanLine, CheckCircle2, Trash2, Lightbulb, ChevronRight, Camera, Plug } from 'lucide-react';
+import { CheckCircle2, ChevronRight, Plug, ScanLine, Trash2 } from 'lucide-react';
 import { DTC } from '../types/obd';
 import { ObdSnapshot, obd } from '../state/obdController';
-import { Button, Card, EmptyState, Segmented, SectionTitle, Sheet, Spinner } from '../ui/primitives';
+import { Button, Card, EmptyState, ListGroup, ListRow, SectionTitle, Sheet, Spinner } from '../ui/primitives';
+import { NoReadings, ScreenHeader } from '../shell/Shell';
 import { DtcRow } from './DtcRow';
-import { timeAgo } from '../ui/format';
+import { MonitorsSheet, MonitorView } from './MonitorsSheet';
+import { smogVerdict, timeAgo } from '../ui/format';
 
-type Filter = 'all' | 'confirmed' | 'pending' | 'permanent';
+const chevron = <ChevronRight className="h-5 w-5 shrink-0 text-sub" />;
 
-export const CodesScreen: React.FC<{ s: ObdSnapshot; openDtc: (d: DTC) => void; openSymptoms: () => void; goHome: () => void }> = ({ s, openDtc, openSymptoms, goHome }) => {
-  const [filter, setFilter] = useState<Filter>('all');
+/** Everything about faults: codes, emissions readiness, the symptom guide and clearing. */
+export const CodesScreen: React.FC<{ s: ObdSnapshot; openDtc: (d: DTC) => void; openSymptoms: () => void; goCar: () => void }> = ({ s, openDtc, openSymptoms, goCar }) => {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [emissions, setEmissions] = useState<MonitorView | null>(null);
 
   const connected = s.link === 'ready';
-  const count = (t: DTC['type']) => s.dtcs.filter(d => d.type === t).length;
-  const list = filter === 'all' ? s.dtcs : s.dtcs.filter(d => d.type === filter);
   const scanning = s.scan === 'scanning';
   const carOff = connected && (s.vehicleState === 'asleep' || s.vehicleState === 'unknown');
+  const nothingYet = !connected && s.dtcs.length === 0 && s.monitors.length === 0;
 
-  if (!connected && s.dtcs.length === 0) {
-    return (
-      <EmptyState
-        icon={<Plug className="h-7 w-7" />}
-        title="Not connected"
-        text="Connect to your adapter to read trouble codes from the car."
-        action={<Button variant="primary" onClick={goHome}>Connect</Button>}
-      />
-    );
-  }
+  const verdict = smogVerdict(s.monitors, s.telemetry.milActive);
+  const supported = s.monitors.filter(m => m.status !== 'not_supported').length;
+  const ready = s.monitors.filter(m => m.status === 'ready').length;
 
   const doClear = async () => {
     setClearing(true);
@@ -37,67 +32,67 @@ export const CodesScreen: React.FC<{ s: ObdSnapshot; openDtc: (d: DTC) => void; 
     if (res.ok) setConfirmClear(false);
   };
 
+  const symptomRow = <ListRow title="No code? Symptom guide" subtitle="Find likely causes for what you notice" right={chevron} onClick={openSymptoms} />;
+
   return (
     <div className="space-y-4 animate-fade-in">
-      <div className="flex items-start justify-between gap-3 px-1 pt-1">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold text-white">Trouble codes</h1>
-          <p className="text-sm text-slate-400">{scanning ? 'Reading from the car…' : s.lastScanAt ? `Last scanned ${timeAgo(s.lastScanAt)}` : 'Not scanned yet'}</p>
-        </div>
-        <Button variant="primary" icon={<ScanLine className="h-5 w-5" />} loading={scanning} disabled={!connected || carOff} onClick={() => obd.rescanCodes()}>
-          Scan
-        </Button>
-      </div>
-
-      {carOff && <Card tone="warn" className="text-sm text-amber-100">The car is off. Turn the ignition on to scan for codes.</Card>}
-      {s.dtcError && !scanning && <Card tone="bad" className="text-sm text-red-100"><div className="font-semibold">Could not read codes</div><div className="mt-1 text-red-200/90">{s.dtcError}</div></Card>}
-
-      <Card tone={s.telemetry.milActive ? 'bad' : s.scan === 'done' ? 'ok' : 'default'} className="flex items-center gap-3">
-        <Lightbulb className={s.telemetry.milActive ? 'h-6 w-6 text-red-300' : 'h-6 w-6 text-slate-400'} />
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-white">Check engine light is {s.monitors.length === 0 && s.scan !== 'done' ? 'unknown' : s.telemetry.milActive ? 'ON' : 'off'}</div>
-          <div className="text-sm text-slate-300">{count('confirmed')} stored · {count('pending')} pending · {count('permanent')} permanent</div>
-        </div>
-      </Card>
-
-      <Segmented<Filter>
-        value={filter}
-        onChange={setFilter}
-        options={[
-          { id: 'all', label: 'All', badge: s.dtcs.length },
-          { id: 'confirmed', label: 'Stored', badge: count('confirmed') },
-          { id: 'pending', label: 'Pending', badge: count('pending') },
-          { id: 'permanent', label: 'Perm.', badge: count('permanent') },
-        ]}
+      <ScreenHeader
+        title="Codes"
+        subtitle={nothingYet ? 'Read from the car once connected' : scanning ? 'Reading from the car…' : s.lastScanAt ? `Scanned ${timeAgo(s.lastScanAt)}` : 'Not scanned yet'}
+        action={!nothingYet && (
+          <Button variant="primary" icon={<ScanLine className="h-5 w-5" />} loading={scanning} disabled={!connected || carOff} onClick={() => obd.rescanCodes()}>
+            Scan
+          </Button>
+        )}
       />
 
-      {scanning && s.dtcs.length === 0 ? (
-        <div className="flex items-center justify-center gap-3 py-10 text-slate-300"><Spinner /> Reading codes…</div>
-      ) : list.length > 0 ? (
-        <div className="space-y-2">{list.map(d => <DtcRow key={d.code + d.type} dtc={d} onClick={() => openDtc(d)} />)}</div>
+      {nothingYet ? (
+        <>
+          <EmptyState icon={<Plug className="h-7 w-7" />} title="Not connected" text="Connect to your adapter to read trouble codes from the car." action={<Button variant="primary" onClick={goCar}>Connect</Button>} />
+          <ListGroup>{symptomRow}</ListGroup>
+        </>
       ) : (
-        <EmptyState
-          icon={<CheckCircle2 className="h-7 w-7 text-emerald-300" />}
-          title={s.scan === 'done' ? (filter === 'all' ? 'No trouble codes' : 'Nothing in this list') : 'No codes read yet'}
-          text={s.scan === 'done' ? 'The car reports no codes of this kind.' : 'Tap Scan to read codes from the car.'}
-        />
+        <>
+          <NoReadings s={s} off="Showing what was read last. Turn the key to scan." />
+          {s.dtcError && !scanning && <Card tone="bad" className="text-sm text-ink"><div className="font-semibold">Could not read codes</div><div className="mt-1 text-ink2">{s.dtcError}</div></Card>}
+
+          {s.dtcs.length > 0 ? (
+            <ListGroup>{s.dtcs.map(d => <DtcRow key={d.code + d.type} dtc={d} onClick={() => openDtc(d)} />)}</ListGroup>
+          ) : scanning ? (
+            <Card className="flex items-center gap-3 text-sm text-ink2"><Spinner /> Reading codes…</Card>
+          ) : s.scan === 'done' ? (
+            <Card tone="ok" className="flex items-center gap-3">
+              <CheckCircle2 className="h-6 w-6 text-ok" />
+              <span className="font-semibold text-ink">No trouble codes</span>
+            </Card>
+          ) : (
+            <Card className="text-sm text-sub">Tap Scan to read codes from the car.</Card>
+          )}
+
+          <div>
+            <SectionTitle>Emissions</SectionTitle>
+            <ListGroup>
+              <ListRow
+                title={supported ? `Readiness: ${ready} of ${supported}` : 'Readiness'}
+                subtitle={verdict.title}
+                right={chevron}
+                onClick={() => setEmissions('readiness')}
+              />
+              <ListRow title="On-board test results" right={chevron} onClick={() => setEmissions('tests')} />
+            </ListGroup>
+          </div>
+
+          <ListGroup>{symptomRow}</ListGroup>
+
+          <div className="flex justify-center">
+            <Button variant="ghost" className="text-bad" icon={<Trash2 className="h-5 w-5" />} disabled={!connected || carOff} onClick={() => setConfirmClear(true)}>
+              Clear codes
+            </Button>
+          </div>
+        </>
       )}
 
-      <FreezeFrame s={s} />
-
-      <div className="space-y-2.5 pt-1">
-        <button onClick={openSymptoms} className="flex w-full items-center gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 text-left active:bg-slate-800">
-          <Lightbulb className="h-6 w-6 shrink-0 text-cyan-300" />
-          <span className="min-w-0 flex-1">
-            <span className="block font-semibold text-white">Symptom guide</span>
-            <span className="block text-sm text-slate-400">Something feels wrong but there is no code? Start here.</span>
-          </span>
-          <ChevronRight className="h-5 w-5 text-slate-500" />
-        </button>
-        <Button variant="danger" block icon={<Trash2 className="h-5 w-5" />} disabled={!connected || carOff} onClick={() => setConfirmClear(true)}>
-          Clear codes
-        </Button>
-      </div>
+      {emissions && <MonitorsSheet s={s} initial={emissions} onClose={() => setEmissions(null)} />}
 
       {confirmClear && (
         <Sheet
@@ -110,43 +105,15 @@ export const CodesScreen: React.FC<{ s: ObdSnapshot; openDtc: (d: DTC) => void; 
             </div>
           }
         >
-          <div className="space-y-3 text-sm text-slate-300">
+          <div className="space-y-3 text-sm text-ink2">
             {s.vehicleState === 'running' && (
-              <Card tone="warn" className="text-amber-100">The engine is running. Most cars refuse to clear codes then. Switch to ignition on with the engine off first.</Card>
+              <Card tone="warn" className="text-ink">The engine is running. Most cars refuse to clear codes then. Switch to ignition on with the engine off first.</Card>
             )}
             <p>This erases the stored codes, the freeze frame data and turns the check engine light off.</p>
-            <p>All emissions monitors restart as <span className="font-semibold text-white">not ready</span>. A smog test needs a drive cycle first (typically 50 to 100 miles over a few days).</p>
+            <p>All emissions monitors restart as <span className="font-semibold text-ink">not ready</span>. A smog test needs a drive cycle first (typically 50 to 100 miles over a few days).</p>
             <p>If the problem is not fixed the light comes back. Write down the codes first if you want a record.</p>
           </div>
         </Sheet>
-      )}
-    </div>
-  );
-};
-
-const FreezeFrame: React.FC<{ s: ObdSnapshot }> = ({ s }) => {
-  const ff = s.freezeFrame;
-  return (
-    <div>
-      <SectionTitle action={<Button size="sm" variant="ghost" icon={<Camera className="h-4 w-4" />} loading={s.freezeFrameState === 'scanning'} disabled={s.link !== 'ready'} onClick={() => obd.loadFreezeFrame()}>{ff ? 'Reload' : 'Load'}</Button>}>Freeze frame</SectionTitle>
-      {ff ? (
-        <Card className="space-y-3">
-          <div className="text-sm text-slate-300">Snapshot taken by the ECU when <span className="font-mono font-bold text-white">{ff.dtc}</span> set:</div>
-          <div className="grid grid-cols-3 gap-2">
-            {([
-              ['RPM', ff.rpm], ['Speed', `${ff.speed} mph`], ['Coolant', `${ff.coolantTempF}°F`],
-              ['Load', `${ff.engineLoadPct}%`], ['Throttle', `${ff.throttlePosPct}%`], ['STFT', `${ff.stftBank1Pct}%`],
-              ['LTFT', `${ff.ltftBank1Pct}%`], ['Fuel PSI', ff.fuelPressurePsi ?? '—'], ['Intake', ff.intakeTempF !== undefined ? `${ff.intakeTempF}°F` : '—'],
-            ] as [string, string | number][]).map(([k, v]) => (
-              <div key={k} className="rounded-xl bg-slate-800/60 p-2.5">
-                <div className="text-[11px] text-slate-400">{k}</div>
-                <div className="text-[15px] font-bold tabular-nums text-white">{v}</div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ) : (
-        <Card className="text-sm text-slate-400">The ECU saves a snapshot of engine data when a code sets. Load it to see the conditions at that moment.</Card>
       )}
     </div>
   );

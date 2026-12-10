@@ -2,12 +2,30 @@ import { DTC } from '../../types/obd';
 import { getDtcInfo } from '../../data/dtcDatabase';
 import { DriveRecord, TelemetrySample } from '../storage/sessionStorage';
 import { getVehicleBaseline, VehicleBaseline } from './vehicleBaseline';
+import {
+  EVENT_COOLDOWN_MS,
+  EVENT_RULE,
+  EVENT_WINDOW_MAX_SEC,
+  EVENT_WINDOW_MIN_SEC,
+  EVENT_WINDOW_TARGET_SEC,
+  HARD_BRAKE_MIN_DROP_MPH,
+  HARD_BRAKE_MIN_START_MPH,
+  HARD_BRAKE_MPH_PER_SEC,
+  RAPID_ACCEL_MIN_END_MPH,
+  RAPID_ACCEL_MIN_GAIN_MPH,
+  RAPID_ACCEL_MPH_PER_SEC,
+} from '../../state/driveRecorder';
 
 export type SeverityLevel = 'ok' | 'warn' | 'alert';
 
+/** Named, so anything matching findings by category is checked by the compiler. */
+export type FindingCategory =
+  | 'Cooling' | 'Electrical' | 'Fuel System' | 'Engine Speed' | 'Idle Quality' | 'Intake Vacuum'
+  | 'Engine Load' | 'Air Intake' | 'Driving Style' | 'ECU Diagnostics';
+
 export interface TelemetryFinding {
   severity: SeverityLevel;
-  category: string;
+  category: FindingCategory;
   title: string;
   detail: string;
 }
@@ -101,6 +119,8 @@ export interface DriveTelemetryAnalysis {
     warmUpSec: number | null;
     coolantRateFPerMin: number | null;
     highwayCoolantDropF: number | null;
+    hardStops: number;
+    rapidAccels: number;
   };
 }
 
@@ -156,6 +176,8 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   let highLoadMoving = 0;
 
   const runningBatts: number[] = [];
+  const steadyRunningBatts: number[] = [];
+  const startupBatts: number[] = [];
   const allBatts: number[] = [];
   const runningStfts: number[] = [];
   const runningLtfts: number[] = [];
@@ -178,6 +200,7 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   let maxLoadIdx = -1;
   let maxThrottleIdx = -1;
   let minRunningBattIdx = -1;
+  let minSteadyBattIdx = -1;
   let maxAbsTrimIdx = -1;
   let maxMapIdx = -1;
   let maxMafIdx = -1;
@@ -185,8 +208,18 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   let firstColdCoolantIdx = -1;
   const hardBrakeIndices: { idx: number; decel: number }[] = [];
   const rapidAccelIndices: { idx: number; accel: number }[] = [];
+  let lastHardBrakeAt = -Infinity;
+  let lastRapidAccelAt = -Infinity;
 
   const t0 = samples.length > 0 ? samples[0].timestamp : record.startTime;
+  const hasCoolantSensor = samples.some(s => s.coolantTempF > 0);
+  const validThrottles = samples.filter(s => s.rpm >= 500 && s.throttlePosPct > 0).map(s => s.throttlePosPct);
+  const hasThrottleSensor = validThrottles.length > 0;
+  // Learn this vehicle's closed-throttle baseline (e.g. 9% on cable-throttle Honda, ~14% on DBW)
+  const closedThrottleMax = hasThrottleSensor ? Math.min(...validThrottles) + 2.5 : 22;
+  const warmCoolantMinF = Math.max(170, baseline.coolant.normalMinF - 10);
+  const STARTUP_SETTLE_MS = 10_000;
+  let lastEngineStartAt = t0;
 
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
@@ -227,14 +260,28 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
     if (s.mapKpa > 0 && (maxMapIdx === -1 || s.mapKpa > samples[maxMapIdx].mapKpa)) maxMapIdx = i;
     if (s.mafGramsSec > 0 && (maxMafIdx === -1 || s.mafGramsSec > samples[maxMafIdx].mafGramsSec)) maxMafIdx = i;
 
+    const elapsedMs = s.timestamp - t0;
     const isRunning = s.rpm >= 500;
-    const isWarm = s.coolantTempF >= 155 || s.coolantTempF === 0;
+    // Detect mid-drive engine restarts (after rpm dropped to 0 or a >10 s pause)
+    if (i > 0 && isRunning && (samples[i - 1].rpm < 200 || s.timestamp - samples[i - 1].timestamp > 10_000)) {
+      lastEngineStartAt = s.timestamp;
+    }
+    const sinceStartMs = s.timestamp - lastEngineStartAt;
+    const isWarm = hasCoolantSensor ? s.coolantTempF >= warmCoolantMinF : elapsedMs >= 120_000;
 
     if (isRunning) {
       if (s.batteryVoltage > 0) {
         runningBatts.push(s.batteryVoltage);
         if (minRunningBattIdx === -1 || s.batteryVoltage < samples[minRunningBattIdx].batteryVoltage) {
           minRunningBattIdx = i;
+        }
+        if (sinceStartMs < STARTUP_SETTLE_MS) {
+          startupBatts.push(s.batteryVoltage);
+        } else {
+          steadyRunningBatts.push(s.batteryVoltage);
+          if (minSteadyBattIdx === -1 || s.batteryVoltage < samples[minSteadyBattIdx].batteryVoltage) {
+            minSteadyBattIdx = i;
+          }
         }
       }
       if (Number.isFinite(s.stftBank1Pct) && Number.isFinite(s.ltftBank1Pct)) {
@@ -269,21 +316,52 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
       }
     }
 
-    // Warm idle RPM & MAP
-    if (s.speedMph === 0 && s.rpm >= 300 && s.rpm <= 1500 && isWarm) {
+    // Steady warm idle RPM & MAP (skip cold engine, startup flare, takeoff throttle, and rolling/launching)
+    const stationary =
+      s.speedMph === 0 &&
+      i > 0 && samples[i - 1].speedMph === 0 &&
+      (i + 1 >= samples.length || samples[i + 1].speedMph === 0);
+    const offThrottle = !hasThrottleSensor || s.throttlePosPct <= closedThrottleMax;
+    if (stationary && offThrottle && sinceStartMs >= 15_000 && s.rpm >= 300 && s.rpm <= 1500 && isWarm) {
       warmIdleRpms.push(s.rpm);
       if (s.mapKpa > 0) warmIdleMaps.push(s.mapKpa);
     }
 
-    // Detect abrupt braking & rapid acceleration events from speed delta
+    // Detect abrupt braking & rapid acceleration over a rolling ~1.5 s window with cooldown
     if (i > 0) {
-      const dtSec = (s.timestamp - samples[i - 1].timestamp) / 1000;
-      if (dtSec >= 0.4 && dtSec <= 5) {
-        const dvPerSec = (s.speedMph - samples[i - 1].speedMph) / dtSec;
-        if (dvPerSec <= -7.5 && samples[i - 1].speedMph >= 15) {
+      let refIdx = -1;
+      let bestErr = Infinity;
+      for (let j = i - 1; j >= 0; j--) {
+        const dtSec = (s.timestamp - samples[j].timestamp) / 1000;
+        if (dtSec > EVENT_WINDOW_MAX_SEC) break;
+        if (dtSec >= EVENT_WINDOW_MIN_SEC) {
+          const err = Math.abs(dtSec - EVENT_WINDOW_TARGET_SEC);
+          if (err < bestErr) {
+            bestErr = err;
+            refIdx = j;
+          }
+        }
+      }
+      if (refIdx >= 0) {
+        const dtSec = (s.timestamp - samples[refIdx].timestamp) / 1000;
+        const dv = s.speedMph - samples[refIdx].speedMph;
+        const dvPerSec = dv / dtSec;
+        if (
+          dvPerSec <= HARD_BRAKE_MPH_PER_SEC &&
+          dv <= -HARD_BRAKE_MIN_DROP_MPH &&
+          samples[refIdx].speedMph >= HARD_BRAKE_MIN_START_MPH &&
+          s.timestamp - lastHardBrakeAt >= EVENT_COOLDOWN_MS
+        ) {
           hardBrakeIndices.push({ idx: i, decel: Math.abs(dvPerSec) });
-        } else if (dvPerSec >= 6.5 && s.speedMph >= 12) {
+          lastHardBrakeAt = s.timestamp;
+        } else if (
+          dvPerSec >= RAPID_ACCEL_MPH_PER_SEC &&
+          dv >= RAPID_ACCEL_MIN_GAIN_MPH &&
+          s.speedMph >= RAPID_ACCEL_MIN_END_MPH &&
+          s.timestamp - lastRapidAccelAt >= EVENT_COOLDOWN_MS
+        ) {
           rapidAccelIndices.push({ idx: i, accel: dvPerSec });
+          lastRapidAccelAt = s.timestamp;
         }
       }
     }
@@ -295,11 +373,24 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   const idleTimeSec = record.stats.idleTimeSeconds ?? Math.max(0, durationSec - driveTimeSec);
   const drivePct = durationSec > 0 ? Math.round((driveTimeSec / Math.max(1, driveTimeSec + idleTimeSec)) * 100) : 0;
 
-  const runningBattMin = runningBatts.length ? Math.min(...runningBatts) : null;
-  const runningBattMax = runningBatts.length ? Math.max(...runningBatts) : null;
-  const runningBattAvg = mean(runningBatts);
+  // Prefer steady running battery samples (after the 10 s crank/alternator spin-up window).
+  // If the drive is shorter than 10 s so far, ignore early crank dips once the latest reading is healthy.
+  const latestRunningBatt = runningBatts.length ? runningBatts[runningBatts.length - 1] : null;
+  const effectiveRunningBatts = steadyRunningBatts.length > 0
+    ? steadyRunningBatts
+    : (latestRunningBatt !== null && latestRunningBatt >= baseline.battery.runningWarnMinV
+      ? runningBatts.filter(v => v >= baseline.battery.runningWarnMinV)
+      : runningBatts);
+  if (minSteadyBattIdx !== -1) minRunningBattIdx = minSteadyBattIdx;
+
+  const runningBattMin = effectiveRunningBatts.length ? Math.min(...effectiveRunningBatts) : null;
+  const runningBattMax = effectiveRunningBatts.length ? Math.max(...effectiveRunningBatts) : null;
+  const runningBattAvg = mean(effectiveRunningBatts);
   const overallBattMin = allBatts.length ? Math.min(...allBatts) : null;
   const overallBattMax = allBatts.length ? Math.max(...allBatts) : null;
+  const startupMin = startupBatts.length ? Math.min(...startupBatts) : null;
+  const crankMinVolts = record.stats.crankMinVolts ?? (startupMin !== null && startupMin < 12.6 ? startupMin : null);
+  const keyOffVolts = record.stats.keyOffBatteryVolts ?? null;
 
   const hasTrimActivity = runningStfts.some(v => v !== 0) || runningLtfts.some(v => v !== 0);
   const avgStft = hasTrimActivity ? mean(runningStfts) : null;
@@ -309,9 +400,9 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   const idleCombinedTrim = hasTrimActivity && idleCombinedTrims.length >= 5 ? mean(idleCombinedTrims) : null;
   const cruiseCombinedTrim = hasTrimActivity && cruiseCombinedTrims.length >= 5 ? mean(cruiseCombinedTrims) : null;
 
-  const idleRpmMean = warmIdleRpms.length >= 8 ? mean(warmIdleRpms) : null;
-  const idleRpmStdDev = warmIdleRpms.length >= 8 ? stdDev(warmIdleRpms) : null;
-  const idleMapMean = warmIdleMaps.length >= 8 ? mean(warmIdleMaps) : null;
+  const idleRpmMean = warmIdleRpms.length >= 12 ? mean(warmIdleRpms) : null;
+  const idleRpmStdDev = warmIdleRpms.length >= 12 ? stdDev(warmIdleRpms) : null;
+  const idleMapMean = warmIdleMaps.length >= 12 ? mean(warmIdleMaps) : null;
 
   const o2S1Range = warmCruiseO2S1.length >= 8 ? Math.max(...warmCruiseO2S1) - Math.min(...warmCruiseO2S1) : null;
   const o2S2Range = warmCruiseO2S2.length >= 8 ? Math.max(...warmCruiseO2S2) - Math.min(...warmCruiseO2S2) : null;
@@ -393,50 +484,109 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   const effBattMax = runningBattMax ?? overallBattMax;
   const effBattAvg = runningBattAvg ?? (record.stats.avgBatteryVolts || null);
 
-  if (effBattMax !== null && effBattMax > baseline.battery.runningAlertMaxV) {
-    battSev = 'alert';
-    findings.push({
-      severity: 'alert',
-      category: 'Electrical',
-      title: `Alternator overcharging (${effBattMax.toFixed(1)} V peak)`,
-      detail: `Voltage exceeded ${baseline.battery.runningAlertMaxV.toFixed(1)} V, indicating possible voltage regulator fault.`,
-    });
-    recommendations.push('Test alternator voltage regulator promptly to prevent battery or electronics damage.');
-  } else if (
-    (runningBattMin !== null && runningBattMin < baseline.battery.runningAlertMinV) ||
-    (overallBattMin !== null && overallBattMin < 11.4)
-  ) {
-    battSev = 'alert';
-    findings.push({
-      severity: 'alert',
-      category: 'Electrical',
-      title: `Low voltage drop (${(effBattMin ?? 0).toFixed(1)} V min)`,
-      detail: `Dropped below the ${baseline.battery.runningAlertMinV.toFixed(1)} V running floor (avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
-    });
-    recommendations.push('Load-test the 12V battery and check alternator output, drive belt, and ground straps.');
-  } else if (
-    (runningBattMin !== null && runningBattMin < baseline.battery.runningWarnMinV) ||
-    (effBattMax !== null && effBattMax > baseline.battery.runningWarnMaxV)
-  ) {
-    battSev = 'warn';
-    findings.push({
-      severity: 'warn',
-      category: 'Electrical',
-      title: `Marginal charging voltage (${(effBattMin ?? 0).toFixed(1)}-${(effBattMax ?? 0).toFixed(1)} V)`,
-      detail: `Running voltage dipped near/below ${baseline.battery.runningWarnMinV.toFixed(1)} V (avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
-    });
-    recommendations.push('Inspect battery terminals and re-check alternator output with headlights and A/C on.');
-  } else if (effBattAvg !== null && effBattAvg > 0) {
-    const eldNote =
-      baseline.battery.note && runningBattMin !== null && runningBattMin < 13.0
-        ? ` ${baseline.battery.note}`
-        : '';
-    findings.push({
-      severity: 'ok',
-      category: 'Electrical',
-      title: `Healthy charging profile (avg ${effBattAvg.toFixed(1)} V, range ${(effBattMin ?? effBattAvg).toFixed(1)}-${(effBattMax ?? effBattAvg).toFixed(1)} V)`,
-      detail: `System voltage stayed within this vehicle's expected operating range.${eldNote}`,
-    });
+  // Key-on readings only (no RPM and no charging voltage): the running thresholds do not apply.
+  const engineRan = rpmCount > 0 || (overallBattMax ?? 0) >= 13.2;
+
+  if (!engineRan) {
+    if (overallBattMin !== null && overallBattMin < 11.8) {
+      battSev = overallBattMin < 11.4 ? 'alert' : 'warn';
+      findings.push({
+        severity: battSev,
+        category: 'Electrical',
+        title: `Low battery voltage with engine off (${overallBattMin.toFixed(1)} V)`,
+        detail: 'A rested 12 V battery normally reads about 12.4-12.8 V. The engine has not run, so the charging system was not checked.',
+      });
+      recommendations.push('Charge or load-test the 12V battery, then check again with the engine running.');
+    } else if (overallBattMin !== null) {
+      findings.push({
+        severity: 'ok',
+        category: 'Electrical',
+        title: `Battery ${overallBattMin.toFixed(1)} V with engine off`,
+        detail: 'The charging system is checked once the engine runs.',
+      });
+    }
+  } else {
+    // Evaluate high voltage, low running voltage, deep crank dip, and low key-off independently
+    // so if a drive exhibits both high and low voltage issues, each gets its own clear card.
+    if (effBattMax !== null && effBattMax > baseline.battery.runningAlertMaxV) {
+      battSev = worstSeverity(battSev, 'alert');
+      findings.push({
+        severity: 'alert',
+        category: 'Electrical',
+        title: `Alternator overcharging (${effBattMax.toFixed(1)} V peak)`,
+        detail: `Voltage exceeded ${baseline.battery.runningAlertMaxV.toFixed(1)} V (avg ${(effBattAvg ?? 0).toFixed(1)} V), indicating possible voltage regulator fault.`,
+      });
+      recommendations.push('Test alternator voltage regulator promptly to prevent battery or electronics damage.');
+    } else if (effBattMax !== null && effBattMax > baseline.battery.runningWarnMaxV) {
+      battSev = worstSeverity(battSev, 'warn');
+      findings.push({
+        severity: 'warn',
+        category: 'Electrical',
+        title: `Elevated charging voltage (${effBattMax.toFixed(1)} V peak)`,
+        detail: `Running voltage rose above ${baseline.battery.runningWarnMaxV.toFixed(1)} V (avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
+      });
+      recommendations.push('Check alternator voltage regulator if charging voltage frequently exceeds 14.8 V.');
+    }
+
+    if (runningBattMin !== null && runningBattMin < baseline.battery.runningAlertMinV) {
+      battSev = worstSeverity(battSev, 'alert');
+      findings.push({
+        severity: 'alert',
+        category: 'Electrical',
+        title: `Low voltage drop (${runningBattMin.toFixed(1)} V min)`,
+        detail: `Dropped below the ${baseline.battery.runningAlertMinV.toFixed(1)} V running floor (avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
+      });
+      recommendations.push('Load-test the 12V battery and check alternator output, drive belt, and ground straps.');
+    } else if (runningBattMin !== null && runningBattMin < baseline.battery.runningWarnMinV) {
+      battSev = worstSeverity(battSev, 'warn');
+      findings.push({
+        severity: 'warn',
+        category: 'Electrical',
+        title: `Marginal charging voltage (${runningBattMin.toFixed(1)} V min)`,
+        detail: `Running voltage dipped below ${baseline.battery.runningWarnMinV.toFixed(1)} V (avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
+      });
+      recommendations.push('Inspect battery terminals and re-check alternator output with headlights and A/C on.');
+    }
+
+    if (crankMinVolts !== null && crankMinVolts < 9.6) {
+      battSev = worstSeverity(battSev, 'warn');
+      findings.push({
+        severity: 'warn',
+        category: 'Electrical',
+        title: `Deep cranking voltage dip (${crankMinVolts.toFixed(1)} V at start)`,
+        detail: `Voltage sagged below 9.6 V while starting (running avg ${(effBattAvg ?? 0).toFixed(1)} V), an early sign of a weak 12V battery.`,
+      });
+      recommendations.push('Have the 12V battery load-tested before cold weather.');
+    }
+
+    if (keyOffVolts !== null && keyOffVolts < 11.8) {
+      battSev = worstSeverity(battSev, 'warn');
+      findings.push({
+        severity: 'warn',
+        category: 'Electrical',
+        title: `Low engine-off battery voltage (${keyOffVolts.toFixed(1)} V before start)`,
+        detail: `Rested voltage was below 11.8 V (running avg ${(effBattAvg ?? 0).toFixed(1)} V).`,
+      });
+      recommendations.push('Check battery health or parasitic draw if engine-off voltage stays below 12.2 V.');
+    }
+
+    if (battSev === 'ok' && effBattAvg !== null && effBattAvg > 0) {
+      const eldNote =
+        baseline.battery.note && runningBattMin !== null && runningBattMin < 13.0
+          ? ` ${baseline.battery.note}`
+          : '';
+      const extraParts = [
+        keyOffVolts !== null ? `Key-off ${keyOffVolts.toFixed(1)} V` : '',
+        crankMinVolts !== null ? `crank ${crankMinVolts.toFixed(1)} V` : '',
+      ].filter(Boolean);
+      const extraNote = extraParts.length ? ` (${extraParts.join(', ')})` : '';
+      findings.push({
+        severity: 'ok',
+        category: 'Electrical',
+        title: `Healthy charging profile (avg ${effBattAvg.toFixed(1)} V, range ${(effBattMin ?? effBattAvg).toFixed(1)}-${(effBattMax ?? effBattAvg).toFixed(1)} V)`,
+        detail: `System voltage stayed within this vehicle's expected operating range${extraNote}.${eldNote}`,
+      });
+    }
   }
   sensorStatus.batteryVoltage = battSev;
 
@@ -510,14 +660,27 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   }
 
   if (idleRpmMean !== null && idleRpmStdDev !== null) {
-    const minIdle = Math.min(...warmIdleRpms);
-    const outOfTarget = idleRpmMean < baseline.rpm.idleMin - 80 || idleRpmMean > baseline.rpm.idleMax + 150;
-    if (idleRpmStdDev > baseline.rpm.idleStdDevWarn || minIdle < 500 || outOfTarget) {
+    const isIrregular = (arr: number[]) => {
+      const m = mean(arr)!;
+      const sd = stdDev(arr)!;
+      const lowHits = arr.filter(r => r < 500).length;
+      const outOfTarget = m < baseline.rpm.idleMin - 80 || m > baseline.rpm.idleMax + 150;
+      return sd > baseline.rpm.idleStdDevWarn || lowHits >= 2 || outOfTarget;
+    };
+
+    // If enough warm idle samples accumulated and the most recent 20 samples are steady, clear earlier transient wobble
+    const recentIdle = warmIdleRpms.length >= 24 ? warmIdleRpms.slice(-20) : warmIdleRpms;
+    const activeIdle = !isIrregular(recentIdle) ? recentIdle : warmIdleRpms;
+    const evalMean = mean(activeIdle)!;
+    const evalStd = stdDev(activeIdle)!;
+    const minIdle = Math.min(...activeIdle);
+
+    if (isIrregular(activeIdle)) {
       rpmSev = worstSeverity(rpmSev, 'warn');
       findings.push({
         severity: 'warn',
         category: 'Idle Quality',
-        title: `Irregular warm idle (avg ${Math.round(idleRpmMean)} rpm, +/-${Math.round(idleRpmStdDev)} rpm)`,
+        title: `Irregular warm idle (avg ${Math.round(evalMean)} rpm, +/-${Math.round(evalStd)} rpm)`,
         detail: `Target warm idle for this vehicle is ${baseline.rpm.idleMin}-${baseline.rpm.idleMax} RPM (observed min ${Math.round(minIdle)} RPM).`,
       });
       recommendations.push('If rough or high/low idle is noticed, inspect throttle body/IACV, vacuum hoses, and spark plugs.');
@@ -526,7 +689,7 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
       findings.push({
         severity: 'ok',
         category: 'Idle Quality',
-        title: `Steady warm idle (avg ${Math.round(idleRpmMean)} rpm, +/-${Math.round(idleRpmStdDev)} rpm${mapTag})`,
+        title: `Steady warm idle (avg ${Math.round(evalMean)} rpm, +/-${Math.round(evalStd)} rpm${mapTag})`,
         detail: `Held cleanly within this vehicle's ${baseline.rpm.idleMin}-${baseline.rpm.idleMax} RPM target window.`,
       });
     }
@@ -576,8 +739,14 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   sensorStatus.intakeAirTempF = intakeSev;
 
   // ---- 6. Driving Events -------------------------------------------------------------------
-  const hardStops = record.stats.hardBrakingCount ?? hardBrakeIndices.length;
-  const rapidAccels = record.stats.rapidAccelCount ?? rapidAccelIndices.length;
+  // Older drives are recounted from their samples, which fixes their inflated counts. A count made while
+  // driving by the current rule used every reading, so it is kept; so is any count when the samples are too
+  // far apart to judge (long drives are thinned when saved, and a recount would find nothing).
+  const gaps = samples.slice(1).map((s, i) => s.timestamp - samples[i].timestamp).sort((a, b) => a - b);
+  const tooSparse = (gaps[Math.floor(gaps.length / 2)] ?? 0) > EVENT_WINDOW_MAX_SEC * 1000;
+  const keep = record.stats.eventRule === EVENT_RULE || tooSparse || samples.length < 5;
+  const hardStops = keep ? record.stats.hardBrakingCount ?? hardBrakeIndices.length : hardBrakeIndices.length;
+  const rapidAccels = keep ? record.stats.rapidAccelCount ?? rapidAccelIndices.length : rapidAccelIndices.length;
   let eventsSev: SeverityLevel = 'ok';
   if (hardStops + rapidAccels >= 8) {
     eventsSev = 'warn';
@@ -691,11 +860,16 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
   const overall: DriveTelemetryAnalysis['overall'] =
     worstAll === 'alert' ? 'action' : worstAll === 'warn' ? 'attention' : 'healthy';
 
+  const collecting = engineRan && samples.length < 5;
   const headline =
     overall === 'action'
       ? 'Action Recommended - Concerning Readings or Active Faults Detected'
       : overall === 'attention'
       ? 'Monitor / Attention Advised - Minor Anomalies Noted'
+      : !engineRan
+      ? 'Engine Off - No Problems in the Key-On Readings'
+      : collecting
+      ? 'Collecting Data - Nothing Unusual So Far'
       : 'Healthy Drive - All Monitored Systems Within Normal Range';
 
   const distPart = record.stats.distanceMiles !== undefined && record.stats.distanceMiles > 0
@@ -715,10 +889,18 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
     ? 'Throttle and braking were smooth with zero hard stops or rapid acceleration spikes.'
     : `Recorded ${hardStops} hard braking event${hardStops === 1 ? '' : 's'} and ${rapidAccels} rapid acceleration event${rapidAccels === 1 ? '' : 's'}.`;
 
-  const driveNarrative = `This drive covered ${distPart}, characterized by ${roadCharacter}. Peak engine speed reached ${record.stats.peakRpm.toLocaleString()} RPM (avg ${avgRpm.toLocaleString()} RPM) with ${record.stats.avgEngineLoadPct.toFixed(0)}% average engine load. ${smoothnessNote}`;
+  const driveNarrative = !engineRan
+    ? 'The engine has not run, so these are key-on readings only. Charging, fuel trims and idle quality are checked once it is running.'
+    : collecting
+    ? 'The engine is running. A summary appears after a few seconds of readings.'
+    : `This drive covered ${distPart}, characterized by ${roadCharacter}. Peak engine speed reached ${record.stats.peakRpm.toLocaleString()} RPM (avg ${avgRpm.toLocaleString()} RPM) with ${record.stats.avgEngineLoadPct.toFixed(0)}% average engine load. ${smoothnessNote}`;
 
   if (recommendations.length === 0) {
-    recommendations.push('No immediate service actions indicated by this drive log. Continue routine maintenance intervals.');
+    recommendations.push(
+      engineRan
+        ? 'No immediate service actions indicated by this drive log. Continue routine maintenance intervals.'
+        : 'Start the engine to run the full set of checks.'
+    );
   }
 
   return {
@@ -775,6 +957,8 @@ export function analyzeDriveTelemetry(record: DriveRecord): DriveTelemetryAnalys
       warmUpSec,
       coolantRateFPerMin,
       highwayCoolantDropF,
+      hardStops,
+      rapidAccels,
     },
   };
 }
@@ -1172,12 +1356,14 @@ function buildSignificantCheckpoints(ctx: {
 
     const rpmSev: SeverityLevel = s.rpm >= baseline.rpm.alertPeak ? 'alert' : s.rpm >= baseline.rpm.warnPeak ? 'warn' : 'ok';
     const coolSev: SeverityLevel = s.coolantTempF >= baseline.coolant.alertF ? 'alert' : s.coolantTempF >= baseline.coolant.warnF ? 'warn' : 'ok';
-    const battSev: SeverityLevel =
-      s.batteryVoltage > baseline.battery.runningAlertMaxV || (s.rpm >= 500 && s.batteryVoltage > 0 && s.batteryVoltage < baseline.battery.runningAlertMinV)
-        ? 'alert'
-        : s.batteryVoltage > baseline.battery.runningWarnMaxV || (s.rpm >= 500 && s.batteryVoltage > 0 && s.batteryVoltage < baseline.battery.runningWarnMinV)
-        ? 'warn'
-        : 'ok';
+    const inStartup = s.timestamp - samples[0].timestamp < 10_000;
+    const battSev: SeverityLevel = inStartup
+      ? (s.batteryVoltage > 0 && s.batteryVoltage < 9.6 ? 'warn' : 'ok')
+      : s.batteryVoltage > baseline.battery.runningAlertMaxV || (s.rpm >= 500 && s.batteryVoltage > 0 && s.batteryVoltage < baseline.battery.runningAlertMinV)
+      ? 'alert'
+      : s.batteryVoltage > baseline.battery.runningWarnMaxV || (s.rpm >= 500 && s.batteryVoltage > 0 && s.batteryVoltage < baseline.battery.runningWarnMinV)
+      ? 'warn'
+      : 'ok';
     const trimSev: SeverityLevel =
       Math.abs(s.stftBank1Pct) >= baseline.fuelTrim.alertPct || Math.abs(s.ltftBank1Pct) >= baseline.fuelTrim.alertPct
         ? 'alert'

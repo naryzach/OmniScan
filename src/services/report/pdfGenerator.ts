@@ -13,7 +13,11 @@ export interface ReportSectionsConfig {
   notes?: boolean;
 }
 
+import { distanceLine, ReportReadings } from './reportReadings';
+
 export interface DiagnosticReportData {
+  /** which readings the car sends, and whether to leave out the rest */
+  readings?: ReportReadings;
   vehicle: VehicleProfile;
   telemetry: VehicleTelemetry;
   dtcs: DTC[];
@@ -35,7 +39,7 @@ export function generateDiagnosticPdf(data: DiagnosticReportData): jsPDF {
   const {
     vehicle, telemetry, dtcs, monitors, freezeFrame,
     reportType = 'full', reportTitle, inspectorName, facilityName, customNotes,
-    driveRecord, sections
+    driveRecord, sections, readings
   } = data;
 
   const doc = new jsPDF({
@@ -213,28 +217,21 @@ export function generateDiagnosticPdf(data: DiagnosticReportData): jsPDF {
         : 'OFF (NORMAL)';
       doc.text(`Check Engine Light (MIL): ${milText}`, col2X + 4, y + 12);
 
-      const milDistText = driveRecord?.distanceWithMILMiles !== undefined
-        ? `${driveRecord.distanceWithMILMiles} miles`
-        : telemetry.distanceWithMILMiles > 0
-        ? `${telemetry.distanceWithMILMiles} miles`
-        : driveRecord
-        ? 'Not recorded'
-        : '0 miles';
-      doc.text(`Distance with MIL: ${milDistText}`, col2X + 4, y + 17);
-
-      const clearDistText = driveRecord?.distanceSinceClearMiles !== undefined
-        ? `${driveRecord.distanceSinceClearMiles} miles`
-        : telemetry.distanceSinceClearMiles > 0
-        ? `${telemetry.distanceSinceClearMiles} miles`
-        : driveRecord
-        ? 'Not recorded'
-        : '0 miles';
-      doc.text(`Distance Since Cleared: ${clearDistText}`, col2X + 4, y + 22);
+      let line = y + 17;
+      const miles = [
+        ['Distance with MIL', distanceLine('0121', driveRecord, telemetry.distanceWithMILMiles, driveRecord?.distanceWithMILMiles, readings)],
+        ['Distance Since Cleared', distanceLine('0131', driveRecord, telemetry.distanceSinceClearMiles, driveRecord?.distanceSinceClearMiles, readings)],
+      ];
+      for (const [name, value] of miles) {
+        if (value === null) continue;
+        doc.text(`${name}: ${value}`, col2X + 4, line);
+        line += 5;
+      }
 
       const dtcText = driveRecord && driveRecord.dtcs === undefined && driveRecord.dtcCount > 0
         ? `${driveRecord.dtcCount} codes (details not recorded)`
         : `${totalDtcCount} codes found`;
-      doc.text(`Active DTC Count: ${dtcText}`, col2X + 4, y + 27);
+      doc.text(`Active DTC Count: ${dtcText}`, col2X + 4, line);
     }
 
     y += overviewHeight + 8;
@@ -518,7 +515,8 @@ export function generateDiagnosticPdf(data: DiagnosticReportData): jsPDF {
     doc.text(`Throttle Pos: ${telemetry.throttlePosPct} %`, tCol3, y + 11);
 
     doc.text(`Intake Air: ${telemetry.intakeAirTempF} °F`, tCol4, y + 5);
-    doc.text(`MAF Air Flow: ${telemetry.mafGramsSec} g/s`, tCol4, y + 11);
+    if (!readings || readings.has('0110')) doc.text(`MAF Air Flow: ${telemetry.mafGramsSec} g/s`, tCol4, y + 11);
+    else if (!readings.hide) doc.text('MAF Air Flow: not sent by this car', tCol4, y + 11);
 
     y += 24;
   }

@@ -1,4 +1,6 @@
 import { VehicleProfile, DTC, ReadinessMonitor, FreezeFrameData, Mode06Item } from '../../types/obd';
+import { DriveDb, StoredDrive, openDriveDb } from './driveDb';
+import { getDtcInfo, hasFullGuide } from '../../data/dtcDatabase';
 
 export interface TelemetrySample {
   timestamp: number;
@@ -36,6 +38,10 @@ export interface DriveRecordStats {
   avgBatteryVolts: number;
   minBatteryVolts?: number;
   maxBatteryVolts?: number;
+  /** Rested / auxiliary battery voltage measured with the engine off before starting (or after shutoff). */
+  keyOffBatteryVolts?: number;
+  /** Lowest voltage seen during the first 10 s after engine start (crank / alternator spin-up dip). */
+  crankMinVolts?: number;
   avgEngineLoadPct: number;
   maxEngineLoadPct?: number;
   avgThrottlePosPct?: number;
@@ -43,6 +49,8 @@ export interface DriveRecordStats {
   distanceMiles?: number;
   idleTimeSeconds?: number;
   driveTimeSeconds?: number;
+  /** which counting rule made the two counts below; absent on drives counted the first way */
+  eventRule?: number;
   hardBrakingCount?: number;
   rapidAccelCount?: number;
 }
@@ -70,6 +78,8 @@ export interface DriveRecord {
   distanceWithMILMiles?: number;
   distanceSinceClearMiles?: number;
   engineRunTimeSec?: number;
+  /** sensors the car answered or says it has. Absent on drives saved before this was noted. */
+  readings?: string[];
   ambientAirTempF?: number;
   baroPressureKpa?: number;
   fuelLevelStartPct?: number;
@@ -85,9 +95,105 @@ export interface DriveRecord {
 }
 
 const STORAGE_KEY = 'omniscan_drive_records';
-const MAX_STORED_RECORDS = 20;
+/** Drives kept on the device. Past this the oldest goes. */
+export const MAX_STORED_RECORDS = 500;
+/** Only without IndexedDB: localStorage has room for far fewer. */
+const MAX_LOCAL_RECORDS = 20;
+
+/** Fills in code details a drive did not keep from the code list, and notes that it did, so the screen can say so. */
+const completeCodes = (dtcs: DTC[]): DTC[] =>
+  dtcs.map(d => (hasFullGuide(d.details) ? d : { ...d, details: getDtcInfo(d.code), guideNotRecorded: true }));
+
+/** Before the app noted what a car sends, a distance it never read was saved as 0: treat that as not sent. */
+const unreadAsMissing = <T extends { readings?: string[]; distanceWithMILMiles?: number; distanceSinceClearMiles?: number }>(r: T): T => {
+  if (r.readings) return r;
+  const out = { ...r };
+  if (out.distanceWithMILMiles === 0) delete out.distanceWithMILMiles;
+  if (out.distanceSinceClearMiles === 0) delete out.distanceSinceClearMiles;
+  return out;
+};
+
+/** null: drives are kept in localStorage */
+let db: DriveDb | null = null;
+const cache = new Map<string, StoredDrive>();
 
 export class SessionStorage {
+  /** Told when a drive could not be written. */
+  public static onSaveError: (() => void) | null = null;
+
+  /**
+   * Opens the drive database and reads it, moving over any drives still in localStorage.
+   * Call once before anything asks for drives. If it fails, localStorage stays in use.
+   */
+  public static async init(open: () => Promise<DriveDb> = openDriveDb): Promise<boolean> {
+    SessionStorage.close();
+    try {
+      const store = await open();
+      const loaded = new Map((await store.loadAll()).map(d => [d.id, d]));
+      const moving = SessionStorage.readLocal().filter(r => {
+        const have = loaded.get(r.id);
+        return !have || r.endTime > have.meta.endTime;
+      }).map(r => SessionStorage.toStored(r));
+      if (moving.length) {
+        await store.put(moving);
+        moving.forEach(d => loaded.set(d.id, d));
+      }
+      // only once they are safely written; unreadable text is left where it is
+      if (SessionStorage.readLocal().length) localStorage.removeItem(STORAGE_KEY);
+      db = store;
+      loaded.forEach((d, id) => cache.set(id, d));
+      return true;
+    } catch (err) {
+      console.warn('Could not open the drive database:', err);
+      return false;
+    }
+  }
+
+  /** Back to localStorage only. */
+  public static close(): void {
+    db = null;
+    cache.clear();
+  }
+
+  private static toStored(record: DriveRecord): StoredDrive {
+    const { samples, samplesTabular, ...meta } = SessionStorage.unpackRecord(record);
+    return { id: record.id, meta: { ...meta, schemaVersion: 2 }, samples: JSON.stringify(SessionStorage.packSamples(samples || [])) };
+  }
+
+  /** A record whose samples are only unpacked if something looks at them. */
+  private static fromStored(d: StoredDrive): DriveRecord {
+    let samples: TelemetrySample[] | null = null;
+    const record = unreadAsMissing({ ...d.meta, ...(d.meta.dtcs && { dtcs: completeCodes(d.meta.dtcs) }) }) as DriveRecord;
+    return Object.defineProperty(record, 'samples', {
+      enumerable: true,
+      configurable: true,
+      get: () => (samples ??= SessionStorage.unpackSamples(JSON.parse(d.samples))),
+      set: (v: TelemetrySample[]) => { samples = v; },
+    });
+  }
+
+  private static write(drives: StoredDrive[]): void {
+    drives.forEach(d => cache.set(d.id, d));
+    db!.put(drives).catch(err => SessionStorage.failed(err));
+  }
+
+  private static drop(ids: string[]): void {
+    if (!ids.length) return;
+    ids.forEach(id => cache.delete(id));
+    db!.remove(ids).catch(err => SessionStorage.failed(err));
+  }
+
+  private static failed(err: unknown): void {
+    console.error('Could not save drive records:', err);
+    SessionStorage.onSaveError?.();
+  }
+
+  /** ids of the drives beyond the limit, oldest ones */
+  private static overflow(): string[] {
+    if (cache.size <= MAX_STORED_RECORDS) return [];
+    return [...cache.values()].sort((a, b) => b.meta.startTime - a.meta.startTime).slice(MAX_STORED_RECORDS).map(d => d.id);
+  }
+
   /**
    * Packs an array of TelemetrySample objects into a space-efficient tabular structure.
    * Reduces storage footprint by ~70-75% by eliminating repeated keys.
@@ -140,16 +246,12 @@ export class SessionStorage {
    */
   public static unpackRecord(raw: any): DriveRecord {
     if (!raw) return raw;
-    if (raw.samplesTabular && (!raw.samples || raw.samples.length === 0)) {
-      return {
-        ...raw,
-        samples: SessionStorage.unpackSamples(raw.samplesTabular)
-      };
-    }
-    return {
+    const packed = raw.samplesTabular && (!raw.samples || raw.samples.length === 0);
+    return unreadAsMissing({
       ...raw,
-      samples: raw.samples || []
-    };
+      ...(Array.isArray(raw.dtcs) && { dtcs: completeCodes(raw.dtcs) }),
+      samples: packed ? SessionStorage.unpackSamples(raw.samplesTabular) : raw.samples || []
+    });
   }
 
   /**
@@ -165,7 +267,21 @@ export class SessionStorage {
     };
   }
 
+  /** Saved drives, newest first. */
   public static getRecords(): DriveRecord[] {
+    if (db) return [...cache.values()].sort((a, b) => b.meta.startTime - a.meta.startTime).map(d => SessionStorage.fromStored(d));
+    return SessionStorage.readLocal();
+  }
+
+  public static getRecord(id: string): DriveRecord | null {
+    if (db) {
+      const d = cache.get(id);
+      return d ? SessionStorage.fromStored(d) : null;
+    }
+    return SessionStorage.readLocal().find(r => r.id === id) ?? null;
+  }
+
+  private static readLocal(): DriveRecord[] {
     try {
       const data = localStorage.getItem(STORAGE_KEY);
       if (!data) return [];
@@ -178,7 +294,7 @@ export class SessionStorage {
     }
   }
 
-  /** Keeps at most this many samples per saved record (a 2 hour drive would not fit in localStorage). */
+  /** Keeps at most this many samples per saved record, so a long drive stays a manageable size. */
   private static readonly MAX_SAMPLES_SAVED = 1800;
 
   private static downsample(samples: TelemetrySample[]): TelemetrySample[] {
@@ -190,11 +306,18 @@ export class SessionStorage {
     return out;
   }
 
-  /**
-   * Stores a full list of drive records to localStorage in packed tabular format.
-   */
+  /** Makes the saved drives exactly this list. */
   public static saveAllRecords(records: DriveRecord[]): void {
-    let packed = records.map(r => SessionStorage.packRecord(r)).slice(0, MAX_STORED_RECORDS);
+    if (db) {
+      const next = records.map(r => SessionStorage.toStored(r));
+      const keep = new Set(next.map(d => d.id));
+      SessionStorage.drop([...cache.keys()].filter(id => !keep.has(id)));
+      SessionStorage.write(next);
+      SessionStorage.drop(SessionStorage.overflow());
+      return;
+    }
+    // newest first before cutting, so a restore of old drives cannot push out recent ones
+    let packed = [...records].sort((a, b) => b.startTime - a.startTime).slice(0, MAX_LOCAL_RECORDS).map(r => SessionStorage.packRecord(r));
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(packed));
@@ -204,7 +327,7 @@ export class SessionStorage {
         packed = packed.slice(0, -1);
       }
     }
-    console.error('Could not save drive records: storage is full');
+    SessionStorage.failed('storage is full');
   }
 
   public static saveRecord(record: DriveRecord): void {
@@ -214,11 +337,21 @@ export class SessionStorage {
       samples: this.downsample(full.samples),
       schemaVersion: 2
     };
+    if (db) {
+      // only this drive is written: it is saved every half minute while recording
+      this.write([this.toStored(slim)]);
+      this.drop(this.overflow());
+      return;
+    }
     const existing = this.getRecords().filter(r => r.id !== record.id);
     this.saveAllRecords([slim, ...existing]);
   }
 
   public static deleteRecord(id: string): void {
+    if (db) {
+      this.drop([id]);
+      return;
+    }
     try {
       const remaining = this.getRecords().filter(r => r.id !== id);
       this.saveAllRecords(remaining);
@@ -228,6 +361,10 @@ export class SessionStorage {
   }
 
   public static clearAll(): void {
+    if (db) {
+      cache.clear();
+      db.clear().catch(err => this.failed(err));
+    }
     try {
       localStorage.removeItem(STORAGE_KEY);
     } catch {}
@@ -236,7 +373,13 @@ export class SessionStorage {
   /**
    * Generates standard CSV format for telemetry samples
    */
-  public static generateCsv(samples: TelemetrySample[], vehicle?: VehicleProfile, record?: DriveRecord): string {
+  public static generateCsv(
+    samples: TelemetrySample[],
+    vehicle?: VehicleProfile,
+    record?: DriveRecord,
+    /** events the driver marked: listed at the top and written against the nearest row */
+    markers: { timestamp: number; text: string }[] = []
+  ): string {
     const headers = [
       'Timestamp_Epoch_Ms',
       'Local_Time',
@@ -278,9 +421,21 @@ export class SessionStorage {
       csv += `# Exported: ${new Date().toLocaleString()}\n`;
     }
 
+    const quoted = (text: string) => `"${text.replace(/"/g, '""')}"`;
+    const rowMarks = new Map<number, string[]>();
+    for (const m of markers) {
+      csv += `# Marked event ${new Date(m.timestamp).toLocaleTimeString()}: ${m.text.replace(/[\r\n]+/g, ' ')}\n`;
+      let best = -1;
+      for (let i = 0; i < samples.length; i++) {
+        if (best < 0 || Math.abs(samples[i].timestamp - m.timestamp) < Math.abs(samples[best].timestamp - m.timestamp)) best = i;
+      }
+      if (best >= 0) rowMarks.set(best, [...(rowMarks.get(best) ?? []), m.text.replace(/[\r\n]+/g, ' ')]);
+    }
+    if (markers.length) headers.push('Marked_Event');
+
     csv += headers.join(',') + '\n';
 
-    for (const s of samples) {
+    for (const [index, s] of samples.entries()) {
       const row = [
         s.timestamp,
         `"${s.timeFormatted}"`,
@@ -303,6 +458,7 @@ export class SessionStorage {
         s.baroPressureKpa !== undefined ? s.baroPressureKpa : '',
         s.milActive !== undefined ? (s.milActive ? 1 : 0) : ''
       ];
+      if (markers.length) row.push(rowMarks.has(index) ? quoted(rowMarks.get(index)!.join(' | ')) : '');
       csv += row.join(',') + '\n';
     }
 
@@ -313,9 +469,11 @@ export class SessionStorage {
    * Generates formatted JSON export in self-describing row format.
    * Strips internal tabular structures so the output is universally readable.
    */
-  public static generateJson(record: DriveRecord): string {
+  public static generateJson(record: DriveRecord, events: { context?: unknown }[] = []): string {
     const unpacked = SessionStorage.unpackRecord(record);
     const { samplesTabular, ...exportPayload } = unpacked as any;
+    // the drive's samples already cover each event's surroundings
+    if (events.length) exportPayload.events = events.map(({ context, ...e }) => e);
     return JSON.stringify(exportPayload, null, 2);
   }
 }

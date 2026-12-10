@@ -3,8 +3,10 @@ package com.omniscan.obdpro;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.View;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.PluginHandle;
 
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "OmniScan";
@@ -15,8 +17,21 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(EventTriggersPlugin.class);
         super.onCreate(savedInstanceState);
         keepAwake();
+    }
+
+    /** Lets the volume-down key mark an event while that is switched on. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN && getBridge() != null) {
+            PluginHandle handle = getBridge().getPlugin("EventTriggers");
+            if (handle != null && ((EventTriggersPlugin) handle.getInstance()).onVolumeKey(event)) {
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
