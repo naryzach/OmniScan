@@ -90,7 +90,7 @@ describe('ignition and engine detection (CAN)', () => {
     r.emu().setIgnition('running');
     await waitFor(() => r.session.vehicleState === 'running', 5000, 'running');
     await waitFor(() => (r.pids['010C'] ?? 0) > 300, 3000, 'rpm');
-    expect(r.pids['010D']).toBeDefined();
+    await waitFor(() => r.pids['010D'] !== undefined, 3000, 'speed'); // asked for just after the engine speed
   });
 
   it('notices when the car is switched off and when it comes back', async () => {
@@ -103,6 +103,24 @@ describe('ignition and engine detection (CAN)', () => {
     r.emu().setIgnition('running');
     await waitFor(() => r.session.vehicleState === 'running', 6000, 'running again');
     expect(r.ecuOnlineCount()).toBe(2);
+  });
+
+  it('checks the car as soon as one value fails, not after every other value has timed out', async () => {
+    const r = await rig({ ignition: 'running' });
+    await waitFor(() => r.session.vehicleState === 'running', 5000, 'running');
+    await r.session.readSupportedPids();
+    const emu = r.emu(), write = emu.write.bind(emu);
+    const asked: string[] = [];
+    let off = false;
+    emu.write = async data => {
+      if (!off && data.startsWith('010D')) { off = true; emu.setIgnition('off'); } // just as a new round starts: the worst moment
+      // once it knows the car is off it starts looking for it again, which is not counted here
+      if (off && data.startsWith('01') && r.session.vehicleState !== 'asleep') asked.push(data.trim());
+      await write(data);
+    };
+    await waitFor(() => r.session.vehicleState === 'asleep', 6000, 'asleep');
+    expect(asked.slice(1).every(cmd => cmd.startsWith('010C'))).toBe(true); // nothing but the engine speed, to see if the car is there
+    expect(asked.length).toBeLessThanOrEqual(5);
   });
 
   it('does not flap to "off" because an optional PID answers NO DATA', async () => {
@@ -267,6 +285,65 @@ describe('link problems', () => {
     await waitFor(() => r.session.vehicleState === 'running', 5000, 'running');
     const dtcs = await r.session.readDtcs();
     expect(dtcs.confirmed.map(d => d.code).sort()).toEqual(['P0171', 'P0301']);
+  });
+});
+
+describe('link lost while the adapter is being set up', () => {
+  /** An adapter whose Bluetooth link drops as soon as it is sent `cmd`. */
+  const dropsOn = (cmd: string) => {
+    const emu = new Elm327Emulator({ ignition: 'running', timeScale: SCALE });
+    const write = emu.write.bind(emu);
+    emu.write = async data => {
+      if (data.startsWith(cmd)) {
+        setTimeout(() => emu.dropLink('Bluetooth link lost'), 0);
+        return;
+      }
+      await write(data);
+    };
+    return emu;
+  };
+
+  /** Hands out these adapters in turn (the last one again and again) and notes how often and how many at once. */
+  const connectTo = (adapters: (() => Elm327Emulator)[]) => {
+    const seen = { opens: 0, opening: 0, mostAtOnce: 0 };
+    const made: Elm327Emulator[] = [];
+    const session = new ObdSession({
+      open: async () => {
+        const make = adapters[Math.min(seen.opens, adapters.length - 1)];
+        seen.opens++;
+        seen.mostAtOnce = Math.max(seen.mostAtOnce, ++seen.opening);
+        await new Promise(res => setTimeout(res, 40));
+        seen.opening--;
+        const emu = make();
+        made.push(emu);
+        return emu;
+      },
+      canReconnect: true,
+      timeScale: SCALE,
+    });
+    return { session, seen, stop: async () => { await session.stop(); made.forEach(e => e.sim.destroy()); } };
+  };
+  const good = () => new Elm327Emulator({ ignition: 'running', timeScale: SCALE });
+
+  it('starts one reconnect, not two that fight over the adapter', async () => {
+    const { session, seen, stop } = connectTo([() => dropsOn('ATE0'), good]);
+    await session.start();
+    await waitFor(() => session.vehicleState === 'running', 8000, 'running after the drop');
+    await new Promise(res => setTimeout(res, 400)); // a second loop would have opened its own link by now
+    expect(seen.mostAtOnce).toBe(1);
+    expect(seen.opens).toBe(2);
+    expect(session.linkState).toBe('ready');
+    await stop();
+  });
+
+  it('tries again when the link drops during a reconnect, instead of saying the car is off', async () => {
+    const first = new Elm327Emulator({ ignition: 'running', timeScale: SCALE });
+    const { session, seen, stop } = connectTo([() => first, () => dropsOn('ATE0'), good]);
+    await session.start();
+    await waitFor(() => session.vehicleState === 'running', 5000, 'running');
+    first.dropLink('Bluetooth link lost');
+    await waitFor(() => seen.opens === 3 && session.vehicleState === 'running', 10000, 'running on the third link');
+    await stop();
   });
 });
 

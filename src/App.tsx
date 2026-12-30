@@ -21,6 +21,7 @@ import { backgroundDriveService } from './services/storage/backgroundDriveMode';
 import { DeviceStorage } from './services/obd/deviceStorage';
 import { initBackButton } from './ui/backStack';
 import { feel } from './ui/feel';
+import { applyTheme } from './ui/theme';
 import { refreshStatusNotification, startStatusNotification } from './state/statusNotification';
 import { marker, useTriggerSettings } from './state/events';
 import { configureTriggers, onNativeTrigger } from './services/events/triggers';
@@ -38,6 +39,14 @@ export const App: React.FC = () => {
   const triggers = useTriggerSettings();
 
   const closeSheet = useCallback(() => setSheet(null), []);
+
+  // After restoring a backup or erasing everything: show the look, sensors and drives that are now saved
+  const [dataVersion, setDataVersion] = useState(0);
+  const dataReplaced = () => {
+    applyTheme();
+    feel.reload();
+    setDataVersion(v => v + 1);
+  };
 
   const changeTab = (t: TabId) => {
     setTab(t);
@@ -102,7 +111,7 @@ export const App: React.FC = () => {
       <div aria-hidden="true" className="fixed inset-x-0 top-0 z-30 bg-bg" style={{ height: 'var(--sat)' }} />
       <ToastHost toast={s.toast} />
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4" style={{ paddingTop: 'var(--sat)', paddingBottom: 'calc(var(--nav-h) + var(--sab) + 36px)' }}>
+      <main key={dataVersion} className="mx-auto w-full max-w-3xl flex-1 px-4" style={{ paddingTop: 'var(--sat)', paddingBottom: 'calc(var(--nav-h) + var(--sab) + 36px)' }}>
         {tab === 'car' && (
           <CarScreen
             s={s}
@@ -132,12 +141,12 @@ export const App: React.FC = () => {
       )}
 
       {sheet === 'settings' && <SettingsSheet s={s} onClose={closeSheet} openBackup={() => setTool('backup')} openTerminal={() => setTool('terminal')} />}
-      {tool === 'backup' && <BackupSheet onClose={() => setTool(null)} />}
+      {tool === 'backup' && <BackupSheet onClose={() => setTool(null)} onDataChanged={dataReplaced} />}
       {tool === 'terminal' && <TerminalSheet s={s} onClose={() => setTool(null)} />}
 
       {sheet === 'symptoms' && (
         <Sheet title="Symptom guide" onClose={closeSheet} tall>
-          <SymptomTroubleshooter onSelectDtc={d => { closeSheet(); setSelectedDtc(d); }} />
+          <SymptomTroubleshooter onSelectDtc={d => setSelectedDtc(s.dtcs.find(own => own.code === d.code) ?? d)} />
         </Sheet>
       )}
 
@@ -146,7 +155,7 @@ export const App: React.FC = () => {
           dtc={selectedDtc}
           freezeFrame={s.freezeFrame}
           onClose={() => setSelectedDtc(null)}
-          onLoadFreezeFrame={s.link === 'ready' ? () => void obd.loadFreezeFrame() : undefined}
+          onLoadFreezeFrame={s.link === 'ready' && !selectedDtc.lookedUp ? () => void obd.loadFreezeFrame() : undefined}
           loadingFreezeFrame={s.freezeFrameState === 'scanning'}
         />
       )}

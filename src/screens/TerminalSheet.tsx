@@ -55,9 +55,9 @@ export const TerminalSheet: React.FC<{ s: ObdSnapshot; onClose: () => void }> = 
     >
       <div className="-mx-1 mb-3 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-none">
         {QUICK.map(m => (
-          <button key={m} disabled={!connected} onClick={() => send(m)} className="h-9 shrink-0 rounded-lg bg-surface px-3 font-mono text-xs font-semibold text-ink disabled:opacity-40">{m}</button>
+          <button key={m} disabled={!connected} onClick={() => send(m)} className="h-10 shrink-0 rounded-lg bg-surface px-3 font-mono text-xs font-semibold text-ink disabled:opacity-40">{m}</button>
         ))}
-        <button onClick={() => obd.clearLogs()} className="flex h-9 shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-semibold text-sub"><Trash2 className="h-3.5 w-3.5" />Clear</button>
+        <button onClick={() => obd.clearLogs()} className="flex h-10 shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-semibold text-sub"><Trash2 className="h-3.5 w-3.5" />Clear</button>
       </div>
       <div className="min-h-[200px] rounded-xl bg-surface p-3 font-mono text-[13px] leading-relaxed">
         {s.logs.length === 0 && <div className="text-sub">Commands you send and the adapter's replies appear here. Routine background polling is not logged.</div>}

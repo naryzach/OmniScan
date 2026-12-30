@@ -47,6 +47,8 @@ export interface DTC {
   details?: DetailedDiagnosticInfo;
   /** a saved drive that did not keep the code's repair details: they were filled in from the code list */
   guideNotRecorded?: boolean;
+  /** opened from the symptom guide: the car has not reported it */
+  lookedUp?: boolean;
 }
 
 export interface FreezeFrameData {

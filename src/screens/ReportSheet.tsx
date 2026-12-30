@@ -456,15 +456,15 @@ export const ReportSheet: React.FC<Props> = props => {
                       key={s.key}
                       onClick={() => toggleSection(s.key)}
                       className={cn(
-                        'flex items-center justify-between rounded-xl border p-2.5 text-left text-xs transition-colors',
+                        'flex min-h-11 items-center justify-between rounded-xl border p-2.5 text-left text-xs transition-colors',
                         active
                           ? 'border-accent/30 bg-surface text-ink'
                           : 'border-line bg-surface2/60 text-sub'
                       )}
                     >
-                      <div className="flex items-center gap-2 truncate">
+                      <div className="flex min-w-0 items-center gap-2">
                         <span className={active ? 'text-accent' : 'text-faint'}>{s.icon}</span>
-                        <span className="font-medium truncate">{s.label}</span>
+                        <span className="font-medium">{s.label}</span>
                       </div>
                       <span className={cn('h-4 w-4 rounded-md border flex items-center justify-center shrink-0 ml-1', active ? 'border-accent/40 bg-accent/20 text-accent' : 'border-line bg-transparent')}>
                         {active && <Check className="h-3 w-3" />}
@@ -482,34 +482,37 @@ export const ReportSheet: React.FC<Props> = props => {
                 <Card className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-medium text-sub mb-1">Inspector / Technician</label>
+                      <label htmlFor="report-inspector" className="block text-xs font-medium text-sub mb-1">Inspector / Technician</label>
                       <input
+                        id="report-inspector"
                         type="text"
                         value={inspectorName}
                         onChange={e => setInspectorName(e.target.value)}
                         placeholder="e.g. Master Tech J. Smith"
-                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2.5 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-sub mb-1">Facility / Shop / RO#</label>
+                      <label htmlFor="report-facility" className="block text-xs font-medium text-sub mb-1">Facility / Shop / RO#</label>
                       <input
+                        id="report-facility"
                         type="text"
                         value={facilityName}
                         onChange={e => setFacilityName(e.target.value)}
                         placeholder="e.g. SpeedLab Diagnostics #4092"
-                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
+                        className="w-full rounded-xl border border-line bg-surface2/80 px-3 py-2.5 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-sub mb-1">Inspection Findings & Recommendations</label>
+                    <label htmlFor="report-notes" className="block text-xs font-medium text-sub mb-1">Inspection Findings & Recommendations</label>
                     <textarea
+                      id="report-notes"
                       rows={3}
                       value={customNotes}
                       onChange={e => setCustomNotes(e.target.value)}
                       placeholder="Add observations, road test results, repair recommendations, or warranty notes..."
-                      className="w-full rounded-xl border border-line bg-surface2/80 p-3 text-xs text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
+                      className="w-full rounded-xl border border-line bg-surface2/80 p-3 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                     />
                   </div>
                 </Card>

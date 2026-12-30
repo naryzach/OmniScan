@@ -88,6 +88,8 @@ const ENGINE_FIELDS: (keyof VehicleTelemetry)[] = [
   'o2Bank1Sensor1Volts', 'o2Bank1Sensor2Volts',
 ];
 
+const LOST_MID_READ = 'The connection dropped before the car answered. Try again once it is back.';
+
 const FLUSH_MS = 120;
 /** How often to quietly poll Mode 03/07/0A + readiness while driving (catches pending codes PID 0101 doesn't count). */
 const PERIODIC_CODE_CHECK_MS = 180_000;
@@ -111,6 +113,9 @@ class ObdController {
   private periodicCodeTimer: ReturnType<typeof setInterval> | null = null;
   private lastAutoSaveAt = 0;
   private remembered = '';
+  /** Goes up with every connect and disconnect: only the newest one carries on. */
+  private attempt = 0;
+  private stopping: Promise<void> = Promise.resolve();
 
   /** Oscilloscope buffer; read by the chart on its own frame loop. */
   public history: { timestamp: number; values: Record<string, number> }[] = [];
@@ -204,6 +209,7 @@ class ObdController {
   // ---- connection ---------------------------------------------------------------------------
 
   public async connectBle(): Promise<boolean> {
+    this.attempt++;
     // Stop any active or auto-reconnecting session first so the BLE picker is never blocked
     if (this.session) {
       await this.teardown(true);
@@ -226,8 +232,13 @@ class ObdController {
   public async connectDevice(deviceId: string, name: string): Promise<void> {
     const saved = DeviceStorage.getSavedDevices().find(d => d.deviceId === deviceId);
     const adapter = detectAdapterProfile(name);
+    let askToEnable = true;
     await this.begin('ble', name, adapter, {
-      open: () => BleTransport.connect(deviceId, name),
+      open: () => {
+        const opening = BleTransport.connect(deviceId, name, { askToEnable });
+        askToEnable = false; // reconnects wait quietly for Bluetooth instead of asking again and again
+        return opening;
+      },
       canReconnect: true,
       savedProtocol: saved?.preferredProtocol,
       saveProtocol: p => DeviceStorage.setPreferredProtocol(deviceId, p),
@@ -265,7 +276,12 @@ class ObdController {
     onConnected?: () => void,
     demo?: { emulator: Elm327Emulator; demo: NonNullable<ObdSnapshot['demo']> }
   ): Promise<void> {
+    const mine = ++this.attempt;
     await this.teardown(false);
+    if (mine !== this.attempt) { // the user connected to something else, or disconnected, while the old link closed
+      await opts.initial?.close().catch(() => {});
+      return;
+    }
     this.emulator = demo?.emulator ?? null;
     this.logBuffer = [];
     this.history = [];
@@ -356,6 +372,9 @@ class ObdController {
       this.scheduleFlush();
     }
     this.set(patch);
+
+    if (vehicleState === 'asleep' || vehicleState === 'unknown') this.recorder.pause();
+    else this.recorder.resume();
 
     if (vehicleState === 'running') {
       if (this.endDriveTimer) { clearTimeout(this.endDriveTimer); this.endDriveTimer = null; }
@@ -499,6 +518,7 @@ class ObdController {
   }
 
   public async disconnect(): Promise<void> {
+    this.attempt++;
     await this.teardown(true);
   }
 
@@ -506,12 +526,12 @@ class ObdController {
     this.endDrive();
     cancelPendingBleConnect();
     const s = this.session;
+    const emulator = this.emulator;
     this.session = null;
-    if (s) await s.stop().catch(() => {});
-    if (this.emulator) {
-      this.emulator.sim.destroy();
-      this.emulator = null;
-    }
+    this.emulator = null;
+    if (s) this.stopping = this.stopping.then(() => s.stop()).catch(() => {});
+    await this.stopping; // also when an earlier call is still closing the link: the next one must not open before that
+    emulator?.sim.destroy();
     if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
     this.pendingTel = {};
     this.pendingPids = {};
@@ -531,6 +551,13 @@ class ObdController {
       return null;
     }
     return s;
+  }
+
+  /** The link dropped before the car answered something the user asked for. */
+  private readLost(s: ObdSession, patch: Partial<ObdSnapshot> = {}) {
+    if (this.session !== s) return;
+    this.set(patch);
+    this.toast('warning', LOST_MID_READ);
   }
 
   /** Reads everything useful once the ECU answers. */
@@ -595,40 +622,58 @@ class ObdController {
     const s = this.requireSession('read trouble codes');
     if (!s) return;
     this.set({ scan: 'scanning' });
-    const dtcs = await s.readDtcs();
-    if (dtcs.ok) {
-      const all = [...dtcs.confirmed, ...dtcs.pending, ...dtcs.permanent];
-      this.set({ dtcs: all, dtcError: null, scan: 'done', lastScanAt: Date.now() });
-      this.recorder.recordDtcs(all);
-      const ready = await s.readReadiness();
-      if (ready) {
-        this.pendingTel.milActive = ready.milActive;
-        this.set({ monitors: ready.monitors });
-        this.scheduleFlush();
+    let got = false;
+    try {
+      const dtcs = await s.readDtcs();
+      if (this.session !== s) return;
+      if (dtcs.ok) {
+        const all = [...dtcs.confirmed, ...dtcs.pending, ...dtcs.permanent];
+        this.set({ dtcs: all, dtcError: null, scan: 'done', lastScanAt: Date.now() });
+        this.recorder.recordDtcs(all);
+        got = true;
+        const ready = await s.readReadiness();
+        if (ready && this.session === s) {
+          this.pendingTel.milActive = ready.milActive;
+          this.set({ monitors: ready.monitors });
+          this.scheduleFlush();
+        }
+      } else {
+        this.set({ dtcError: dtcs.error ?? 'Could not read trouble codes.', scan: 'error' });
+        this.toast('error', dtcs.error ?? 'Could not read trouble codes.');
       }
-    } else {
-      this.set({ dtcError: dtcs.error ?? 'Could not read trouble codes.', scan: 'error' });
-      this.toast('error', dtcs.error ?? 'Could not read trouble codes.');
+    } catch {
+      if (!got) this.readLost(s, { dtcError: LOST_MID_READ, scan: 'error' }); // the codes on screen are good otherwise
     }
   }
 
   public async refreshReadiness(): Promise<void> {
     const s = this.requireSession('read readiness monitors');
     if (!s) return;
-    const ready = await s.readReadiness();
-    if (ready) {
-      this.pendingTel.milActive = ready.milActive;
-      this.set({ monitors: ready.monitors });
-      this.scheduleFlush();
-    } else {
-      this.toast('error', 'The ECU did not report readiness. Make sure the ignition is on.');
+    try {
+      const ready = await s.readReadiness();
+      if (this.session !== s) return;
+      if (ready) {
+        this.pendingTel.milActive = ready.milActive;
+        this.set({ monitors: ready.monitors });
+        this.scheduleFlush();
+      } else {
+        this.toast('error', 'The ECU did not report readiness. Make sure the ignition is on.');
+      }
+    } catch {
+      this.readLost(s);
     }
   }
 
   public async clearCodes(): Promise<{ ok: boolean; message: string }> {
     const s = this.requireSession('clear codes');
     if (!s) return { ok: false, message: 'Not ready' };
-    const res = await s.clearCodes();
+    let res: { ok: boolean; message: string };
+    try {
+      res = await s.clearCodes();
+    } catch {
+      res = { ok: false, message: 'The connection dropped before the car confirmed. Read the codes again to see whether they are gone.' };
+    }
+    if (this.session !== s) return res;
     if (res.ok) {
       this.recorder.clearRecordedDtcs();
       this.set({ dtcs: [], freezeFrame: null });
@@ -647,18 +692,28 @@ class ObdController {
     const s = this.requireSession('read freeze frame data');
     if (!s) return;
     this.set({ freezeFrameState: 'scanning' });
-    const ff = await s.readFreezeFrame();
-    this.set({ freezeFrame: ff, freezeFrameState: ff ? 'done' : 'error' });
-    if (!ff) this.toast('info', 'This vehicle has no freeze frame stored (no confirmed code).');
+    try {
+      const ff = await s.readFreezeFrame();
+      if (this.session !== s) return;
+      this.set({ freezeFrame: ff, freezeFrameState: ff ? 'done' : 'error' });
+      if (!ff) this.toast('info', 'This vehicle has no freeze frame stored (no confirmed code).');
+    } catch {
+      this.readLost(s, { freezeFrameState: 'error' });
+    }
   }
 
   public async loadMode06(): Promise<void> {
     const s = this.requireSession('read on-board monitor tests');
     if (!s) return;
     this.set({ mode06State: 'scanning' });
-    const items = await s.readMode06();
-    this.set({ mode06: items, mode06State: items.length ? 'done' : 'error' });
-    if (items.length === 0) this.toast('info', 'This vehicle does not report on-board monitor test results.');
+    try {
+      const items = await s.readMode06();
+      if (this.session !== s) return;
+      this.set({ mode06: items, mode06State: items.length ? 'done' : 'error' });
+      if (items.length === 0) this.toast('info', 'This vehicle does not report on-board monitor test results.');
+    } catch {
+      this.readLost(s, { mode06State: 'error' });
+    }
   }
 
   public async terminal(cmd: string): Promise<void> {

@@ -84,7 +84,7 @@ export const ConnectOptions: React.FC<{ snapshot: ObdSnapshot; onStarted?: () =>
                       DeviceStorage.removeDevice(d.deviceId);
                       setSaved(DeviceStorage.getSavedDevices());
                     }}
-                    className="p-2 text-sub hover:text-bad"
+                    className="-my-2 -mr-2 p-3.5 text-sub hover:text-bad"
                   >
                     <Trash2 className="h-4 w-4" />
                   </span>
@@ -104,7 +104,7 @@ export const ConnectOptions: React.FC<{ snapshot: ObdSnapshot; onStarted?: () =>
         </Card>
       </div>
 
-      <button onClick={() => setShowHelp(v => !v)} className="flex w-full items-center gap-2 px-1 text-sm font-medium text-sub">
+      <button onClick={() => setShowHelp(v => !v)} aria-expanded={showHelp} className="flex min-h-11 w-full items-center gap-2 px-1 text-sm font-medium text-sub">
         <Info className="h-4 w-4" /> Which adapters work?
         <ChevronDown className={cn('ml-auto h-4 w-4 transition-transform', showHelp && 'rotate-180')} />
       </button>

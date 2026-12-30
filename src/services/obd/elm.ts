@@ -110,9 +110,9 @@ export class ElmClient {
   private pumping = false;
   private closed = false;
   private promptWaiter: (() => void) | null = null;
-  private consecutiveTimeouts = 0;
+  private consecutiveFailures = 0;
 
-  /** Called when several commands in a row got no reply at all: the link is probably dead. */
+  /** Called when several commands in a row could not be sent or got no reply at all: the link is probably dead. */
   public onStall: (() => void) | null = null;
   public onLog: ((entry: LogEntry) => void) | null = null;
   public lastRxAt = 0;
@@ -177,7 +177,7 @@ export class ElmClient {
 
     const text = this.buffer.slice(0, idx);
     this.buffer = '';
-    this.consecutiveTimeouts = 0;
+    this.consecutiveFailures = 0;
 
     if (this.promptWaiter) {
       this.promptWaiter();
@@ -224,6 +224,7 @@ export class ElmClient {
         this.clearTimer();
         this.current = null;
         task.reject(new ElmError('write', `Write failed: ${err?.message || err}`));
+        this.noteFailure();
       });
     });
   }
@@ -231,27 +232,33 @@ export class ElmClient {
   private async onTimeout(task: Task) {
     if (this.current !== task) return;
     this.timer = null;
-    this.consecutiveTimeouts++;
     if (task.log) this.log('system', `No reply to ${task.cmd} after ${task.timeoutMs} ms`);
     await this.recover();
     if (this.current === task) {
       this.current = null;
       task.reject(new ElmError('timeout', `No reply to ${task.cmd} within ${task.timeoutMs} ms`));
     }
-    if (this.consecutiveTimeouts >= 5 && !this.closed) {
-      this.consecutiveTimeouts = 0;
-      this.onStall?.();
-    }
+    this.noteFailure();
+  }
+
+  private noteFailure() {
+    if (this.closed || ++this.consecutiveFailures < 5) return;
+    this.consecutiveFailures = 0;
+    this.onStall?.();
   }
 
   /** Make sure a late reply can not be mistaken for the answer to the next command. */
   private async recover() {
     if (this.closed) return;
     if (await this.waitForPrompt(this.ms(900))) return;
-    // Still busy (searching / initializing): any character interrupts the adapter
+    // Still busy (searching / initializing): any character interrupts the adapter.
+    // A reply that turns up while the CR is on its way is dropped here too: the adapter was idle after all, so the
+    // CR makes it repeat its last command, and that second reply must be waited out below.
+    this.promptWaiter = () => { this.buffer = ''; };
     try {
       await this.transport.write('\r');
     } catch {
+      this.promptWaiter = null;
       return;
     }
     await this.waitForPrompt(this.ms(1500));

@@ -75,7 +75,7 @@ export const SettingsSheet: React.FC<Props> = ({ s, onClose, openBackup, openTer
                     aria-checked={look.accent === a.id}
                     aria-label={a.label}
                     onClick={() => feel.set({ accent: a.id })}
-                    className={cn('flex h-9 w-9 items-center justify-center rounded-full text-white', look.accent === a.id && 'ring-2 ring-ink ring-offset-2 ring-offset-surface')}
+                    className={cn('flex h-10 w-10 items-center justify-center rounded-full text-white', look.accent === a.id && 'ring-2 ring-ink ring-offset-2 ring-offset-surface')}
                     style={{ background: a.swatch }}
                   >
                     {look.accent === a.id && <Check className="h-4 w-4 stroke-[3]" />}
@@ -88,7 +88,7 @@ export const SettingsSheet: React.FC<Props> = ({ s, onClose, openBackup, openTer
               <span className="text-base text-ink">Opens on</span>
               <div role="radiogroup" aria-label="Opens on" className="grid grid-cols-2 gap-1 rounded-xl bg-surface2 p-1">
                 {(['car', 'drive'] as const).map(t => (
-                  <button key={t} role="radio" aria-checked={look.startTab === t} onClick={() => feel.set({ startTab: t })} className={cn('h-9 w-16 rounded-lg text-sm font-semibold', look.startTab === t ? 'bg-accent text-onaccent' : 'text-sub')}>
+                  <button key={t} role="radio" aria-checked={look.startTab === t} onClick={() => feel.set({ startTab: t })} className={cn('h-10 w-16 rounded-lg text-sm font-semibold', look.startTab === t ? 'bg-accent text-onaccent' : 'text-sub')}>
                     {t === 'car' ? 'Car' : 'Drive'}
                   </button>
                 ))}
@@ -118,7 +118,7 @@ export const SettingsSheet: React.FC<Props> = ({ s, onClose, openBackup, openTer
                       role="radio"
                       aria-checked={look.chartLimitStyle === opt.id}
                       onClick={() => feel.set({ chartLimitStyle: opt.id })}
-                      className={cn('h-9 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap', look.chartLimitStyle === opt.id ? 'bg-accent text-onaccent' : 'text-sub')}
+                      className={cn('h-10 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap', look.chartLimitStyle === opt.id ? 'bg-accent text-onaccent' : 'text-sub')}
                     >
                       {opt.label}
                     </button>
@@ -142,7 +142,7 @@ export const SettingsSheet: React.FC<Props> = ({ s, onClose, openBackup, openTer
               <div className="text-base text-ink">Below the numbers</div>
               <div role="radiogroup" aria-label="Below the numbers" className="mt-2 grid grid-cols-4 gap-1 rounded-xl bg-surface2 p-1">
                 {DRIVE_PANELS.map(p => (
-                  <button key={p.id} role="radio" aria-checked={look.drivePanel === p.id} onClick={() => feel.set({ drivePanel: p.id })} className={cn('h-9 min-w-0 rounded-lg text-[13px] font-semibold', look.drivePanel === p.id ? 'bg-accent text-onaccent' : 'text-sub')}>
+                  <button key={p.id} role="radio" aria-checked={look.drivePanel === p.id} onClick={() => feel.set({ drivePanel: p.id })} className={cn('h-10 min-w-0 rounded-lg text-[13px] font-semibold', look.drivePanel === p.id ? 'bg-accent text-onaccent' : 'text-sub')}>
                     {p.label}
                   </button>
                 ))}

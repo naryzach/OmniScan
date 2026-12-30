@@ -473,19 +473,19 @@ export const DriveHistoricalGraph: React.FC<Props> = ({ samples, height = 240, m
           <div className="flex flex-1 items-center gap-2">
             <button
               onClick={() => setZoomRange([0, 100])}
-              className={cn('min-h-8 px-2.5 rounded text-[11px]', zoomRange[0] === 0 && zoomRange[1] === 100 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
+              className={cn('min-h-10 px-3 rounded text-[11px]', zoomRange[0] === 0 && zoomRange[1] === 100 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
             >
               100%
             </button>
             <button
               onClick={() => setZoomRange([0, 50])}
-              className={cn('min-h-8 px-2.5 rounded text-[11px]', zoomRange[0] === 0 && zoomRange[1] === 50 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
+              className={cn('min-h-10 px-3 rounded text-[11px]', zoomRange[0] === 0 && zoomRange[1] === 50 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
             >
               First Half
             </button>
             <button
               onClick={() => setZoomRange([50, 100])}
-              className={cn('min-h-8 px-2.5 rounded text-[11px]', zoomRange[0] === 50 && zoomRange[1] === 100 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
+              className={cn('min-h-10 px-3 rounded text-[11px]', zoomRange[0] === 50 && zoomRange[1] === 100 ? 'bg-accent/20 text-accent' : 'text-sub hover:text-ink')}
             >
               Second Half
             </button>
@@ -507,7 +507,7 @@ export const DriveHistoricalGraph: React.FC<Props> = ({ samples, height = 240, m
                 key={s.key as string}
                 onClick={() => toggleKey(s.key)}
                 className={cn(
-                  'inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors',
+                  'inline-flex min-h-10 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors',
                   active
                     ? 'border-line bg-surface2 text-ink shadow-sm'
                     : 'border-line bg-surface2 text-sub hover:text-ink2'

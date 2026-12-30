@@ -62,6 +62,11 @@ export const feel = {
     applyFeel();
     listeners.forEach(l => l());
   },
+  /** After the saved settings were changed from outside: a backup was restored, or everything erased. */
+  reload(): void {
+    applyFeel();
+    listeners.forEach(l => l());
+  },
   subscribe(fn: () => void): () => void {
     listeners.add(fn);
     return () => { listeners.delete(fn); };

@@ -130,9 +130,9 @@ export const BackupSheet: React.FC<Props> = ({ onClose, onDataChanged }) => {
         <div>
           <SectionTitle>Current app data</SectionTitle>
           <div className="grid grid-cols-3 gap-2">
-            <Stat label="Saved Drives" value={driveCount} tone={driveCount > 0 ? 'info' : 'default'} />
-            <Stat label="Paired Adapters" value={deviceCount} />
-            <Stat label="Last Backup" value={lastBackup ? 'Active' : 'None'} sub={lastBackup ? new Date(lastBackup).toLocaleDateString() : 'Never'} />
+            <Stat label="Drives" value={driveCount} tone={driveCount > 0 ? 'info' : 'default'} />
+            <Stat label="Adapters" value={deviceCount} />
+            <Stat label="Backup" value={lastBackup ? 'Active' : 'None'} sub={lastBackup ? new Date(lastBackup).toLocaleDateString() : 'Never'} />
           </div>
         </div>
 

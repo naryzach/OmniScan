@@ -309,11 +309,16 @@ export class SessionStorage {
   /** Makes the saved drives exactly this list. */
   public static saveAllRecords(records: DriveRecord[]): void {
     if (db) {
-      const next = records.map(r => SessionStorage.toStored(r));
-      const keep = new Set(next.map(d => d.id));
-      SessionStorage.drop([...cache.keys()].filter(id => !keep.has(id)));
-      SessionStorage.write(next);
-      SessionStorage.drop(SessionStorage.overflow());
+      const before = [...cache.values()];
+      const next = [...records].sort((a, b) => b.startTime - a.startTime).slice(0, MAX_STORED_RECORDS).map(r => SessionStorage.toStored(r));
+      cache.clear();
+      next.forEach(d => cache.set(d.id, d));
+      db.replaceAll(next).catch(err => {
+        // nothing was changed on the device, so show what is still there
+        cache.clear();
+        before.forEach(d => cache.set(d.id, d));
+        SessionStorage.failed(err);
+      });
       return;
     }
     // newest first before cutting, so a restore of old drives cannot push out recent ones

@@ -181,6 +181,13 @@ export class BackupRestoreService {
         return { valid: false, error: 'Backup is missing or has invalid "records" array' };
       }
 
+      // a damaged drive must not keep the others from being restored
+      const usable = parsed.records.filter((r: Partial<DriveRecord> | null) => r && typeof r.id === 'string' && typeof r.startTime === 'number');
+      if (parsed.records.length > 0 && usable.length === 0) {
+        return { valid: false, error: 'This file is not an OmniScan backup.' };
+      }
+      parsed.records = usable;
+
       const summary: BackupSummary = {
         recordCount: parsed.records.length,
         deviceCount: Array.isArray(parsed.savedDevices) ? parsed.savedDevices.length : 0,

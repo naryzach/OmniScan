@@ -23,7 +23,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** what was wrong on each drive seen this session: working it out reads every sample */
 const issuesSeen = new Map<string, ReturnType<typeof driveIssues>>();
 function issuesFor(r: DriveRecord) {
-  const key = `${r.id}:${r.endTime}`;
+  const key = `${r.id}:${r.endTime}:${r.dtcCount}`;
   let found = issuesSeen.get(key);
   if (found) return found;
   try {

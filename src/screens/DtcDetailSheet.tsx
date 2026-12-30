@@ -43,7 +43,7 @@ export const DtcDetailSheet: React.FC<Props> = ({ dtc, freezeFrame, onClose, onL
       <div className="space-y-5 pb-4">
         <div className="flex flex-wrap gap-1.5">
           <Chip tone={SEV_TONE[dtc.severity]}>{SEVERITY_LABEL[dtc.severity]}</Chip>
-          <Chip>{TYPE_LABEL[dtc.type]}</Chip>
+          <Chip>{dtc.lookedUp ? 'From the symptom guide' : TYPE_LABEL[dtc.type]}</Chip>
           <Chip>{info.category}</Chip>
           <Chip>{info.subsystem}</Chip>
         </div>
@@ -130,7 +130,7 @@ export const DtcDetailSheet: React.FC<Props> = ({ dtc, freezeFrame, onClose, onL
                     <button
                       aria-label={done[st.step] ? 'Mark as not done' : 'Mark as done'}
                       onClick={() => setDone(d => ({ ...d, [st.step]: !d[st.step] }))}
-                      className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-full border', done[st.step] ? 'border-ok/40 bg-ok/20 text-ok' : 'border-line text-transparent')}
+                      className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-full border', done[st.step] ? 'border-ok/40 bg-ok/20 text-ok' : 'border-line text-transparent')}
                     >
                       <CheckCircle2 className="h-5 w-5" />
                     </button>

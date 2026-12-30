@@ -4,6 +4,10 @@ import { BackgroundMode } from '@anuradev/capacitor-background-mode';
 class BackgroundDriveService {
   private isActive = false;
   private isEnabledByUser = true;
+  /** Android's permission questions come up once per app run, not again on every reconnect during a drive. */
+  private asked = false;
+  /** Goes up with every start and stop, so a stop while Android's questions are open is not undone afterward. */
+  private turn = 0;
 
   constructor() {
     try {
@@ -49,25 +53,15 @@ class BackgroundDriveService {
       return false;
     }
 
+    const mine = ++this.turn;
     try {
-      // 1. Ensure notification permission on Android 13+
-      try {
-        const perm = await BackgroundMode.checkNotificationsPermission();
-        if (perm.notifications !== 'granted') {
-          await BackgroundMode.requestNotificationsPermission();
-        }
-      } catch (err) {
-        console.warn('Notification permission check warning:', err);
+      if (!this.asked) {
+        this.asked = true;
+        await this.askPermissions();
+        if (mine !== this.turn) return this.isActive; // disconnected (or started again) while the questions were open
       }
 
-      // Proactively request battery optimization exemption so OxygenOS/Android Doze mode doesn't kill the background loop
-      try {
-        await this.requestBatteryOptimizationExemption();
-      } catch (err) {
-        console.warn('Battery optimization request warning:', err);
-      }
-
-      // 2. Enable native foreground service and prevent Android webview timer throttling
+      // Native foreground service; also called on a reconnect, in case Android ended it meanwhile
       await BackgroundMode.enable({
         // replaced within seconds by the car's details (state/statusNotification.ts)
         title: 'OmniScan',
@@ -77,14 +71,13 @@ class BackgroundDriveService {
         disableWebViewOptimization: true,
         allowClose: false
       });
+      this.isActive = true;
 
       // Explicitly disable WebView optimization to guarantee fast 40ms OBD poll loop in background
       try {
         await BackgroundMode.disableWebViewOptimizations();
       } catch {}
-
-      this.isActive = true;
-      return true;
+      return this.isActive;
     } catch (err) {
       console.error('Failed to enable Background Drive Mode:', err);
       this.isActive = false;
@@ -92,10 +85,30 @@ class BackgroundDriveService {
     }
   }
 
+  private async askPermissions(): Promise<void> {
+    // Notifications (Android 13+)
+    try {
+      const perm = await BackgroundMode.checkNotificationsPermission();
+      if (perm.notifications !== 'granted') {
+        await BackgroundMode.requestNotificationsPermission();
+      }
+    } catch (err) {
+      console.warn('Notification permission check warning:', err);
+    }
+
+    // Battery optimization exemption, so OxygenOS/Android Doze mode doesn't kill the background loop
+    try {
+      await this.requestBatteryOptimizationExemption();
+    } catch (err) {
+      console.warn('Battery optimization request warning:', err);
+    }
+  }
+
   /**
    * Stops the native foreground service and removes notification when session ends
    */
   public async stop(): Promise<void> {
+    this.turn++;
     if (!this.isActive || !this.isSupported()) return;
 
     try {

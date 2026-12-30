@@ -279,7 +279,7 @@ const CorrelationCard: React.FC<{
           <button
             type="button"
             onClick={() => onSelectDtc(dtcObj)}
-            className="shrink-0 inline-flex min-h-9 items-center gap-0.5 rounded-lg border border-line bg-surface2/80 px-3 text-xs font-semibold text-accent hover:bg-surface2"
+            className="shrink-0 inline-flex min-h-10 items-center gap-0.5 rounded-lg border border-line bg-surface2/80 px-3 text-xs font-semibold text-accent hover:bg-surface2"
           >
             Guide
             <ChevronRight className="h-3 w-3" />

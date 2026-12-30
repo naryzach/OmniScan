@@ -18,6 +18,8 @@ export interface DriveDb {
   put(drives: StoredDrive[]): Promise<void>;
   remove(ids: string[]): Promise<void>;
   clear(): Promise<void>;
+  /** these drives instead of the ones there; if that fails, the ones there stay */
+  replaceAll(drives: StoredDrive[]): Promise<void>;
 }
 
 const DB_NAME = 'omniscan_drives';
@@ -37,7 +39,14 @@ export async function openDriveDb(): Promise<DriveDb> {
   const run = <T>(mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T> | void) =>
     new Promise<T | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE, mode);
-      const req = work(tx.objectStore(STORE));
+      let req: IDBRequest<T> | void;
+      try {
+        req = work(tx.objectStore(STORE));
+      } catch (err) {
+        tx.abort(); // or the part already asked for would still be done
+        reject(err);
+        return;
+      }
       tx.oncomplete = () => resolve(req ? req.result : undefined);
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
@@ -48,5 +57,6 @@ export async function openDriveDb(): Promise<DriveDb> {
     put: async drives => { await run('readwrite', s => { drives.forEach(d => s.put(d)); }); },
     remove: async ids => { await run('readwrite', s => { ids.forEach(id => s.delete(id)); }); },
     clear: async () => { await run('readwrite', s => { s.clear(); }); },
+    replaceAll: async drives => { await run('readwrite', s => { s.clear(); drives.forEach(d => s.put(d)); }); },
   };
 }

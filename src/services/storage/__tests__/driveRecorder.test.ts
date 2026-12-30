@@ -253,4 +253,40 @@ describe('DriveRecorder', () => {
     expect(record.stats.keyOffBatteryVolts).toBe(12.6);
     expect(record.stats.crankMinVolts).toBeUndefined();
   });
+
+  it('keeps averages right on a drive longer than the samples it holds', () => {
+    recorder.begin();
+    for (let i = 0; i < 40_000; i++) { // over four hours
+      vi.advanceTimersByTime(400);
+      recorder.sample(baseTelemetry);
+    }
+    const record = recorder.snapshot(mockVehicle, [], 1, baseTelemetry)!;
+
+    expect(record.stats.avgEngineLoadPct).toBe(35);
+    expect(record.stats.avgThrottlePosPct).toBe(20);
+    expect(record.stats.avgCoolantF).toBe(195);
+  });
+
+  it('averages coolant over the samples that have it', () => {
+    recorder.begin();
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(400);
+      recorder.sample({ ...baseTelemetry, coolantTempF: i < 5 ? 0 : 190 }); // not read yet at first
+    }
+    expect(recorder.snapshot(mockVehicle, [], 1, baseTelemetry)?.stats.avgCoolantF).toBe(190);
+  });
+
+  it('ends a drive at its last reading, not when the wait for the car ran out', () => {
+    recorder.begin();
+    for (let i = 0; i < 150; i++) {
+      vi.advanceTimersByTime(400);
+      recorder.sample(baseTelemetry);
+    }
+    const last = Date.now();
+    vi.advanceTimersByTime(60_000); // the adapter link never came back
+    const record = recorder.snapshot(mockVehicle, [], 1, baseTelemetry)!;
+
+    expect(record.endTime).toBe(last);
+    expect(record.durationFormatted).toBe('1m 0s');
+  });
 });

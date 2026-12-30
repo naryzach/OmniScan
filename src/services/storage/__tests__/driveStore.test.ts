@@ -25,6 +25,7 @@ function memoryDb() {
     put: async drives => { drives.forEach(d => rows.set(d.id, structuredClone(d))); },
     remove: async ids => { ids.forEach(id => rows.delete(id)); },
     clear: async () => { rows.clear(); },
+    replaceAll: async drives => { rows.clear(); drives.forEach(d => rows.set(d.id, structuredClone(d))); },
   };
   return { rows, db, open: async () => db };
 }
@@ -134,6 +135,22 @@ describe('drives kept in the database', () => {
     SessionStorage.saveRecord(drive(1));
     await new Promise(r => setTimeout(r, 0));
 
+    expect(told).toBe(1);
+  });
+
+  it('keeps the drives it has when a backup cannot be written in their place', async () => {
+    const mem = memoryDb();
+    await SessionStorage.init(mem.open);
+    SessionStorage.saveRecord(drive(1));
+    let told = 0;
+    SessionStorage.onSaveError = () => { told++; };
+    mem.db.put = mem.db.replaceAll = async () => { throw new Error('full'); };
+
+    BackupRestoreService.restoreBackup({ ...BackupRestoreService.createBackup(), records: drives(5, 3) }, 'replace');
+    await new Promise(r => setTimeout(r, 0));
+
+    expect([...mem.rows.keys()]).toEqual([drive(1).id]);
+    expect(ids()).toEqual([drive(1).id]);
     expect(told).toBe(1);
   });
 

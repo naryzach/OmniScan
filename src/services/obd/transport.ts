@@ -24,6 +24,9 @@ export interface LogEntry {
   description?: string;
 }
 
+/** The message of a connection that failed because the phone's Bluetooth is off. */
+export const BLUETOOTH_OFF = 'Bluetooth is off. Turn it on to connect.';
+
 export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 export const clock = () => new Date().toLocaleTimeString();

@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { BleClient, BluetoothLe, textToDataView, dataViewToText } from '@capacitor-community/bluetooth-le';
-import { ObdTransport, sleep } from '../transport';
+import { ObdTransport, BLUETOOTH_OFF, sleep } from '../transport';
 
 /** Services that ELM327-style BLE adapters expose their serial bridge on. */
 export const OBD_BLE_SERVICES = [
@@ -110,7 +110,8 @@ export function cancelPendingBleConnect(): void {
   }
 }
 
-export async function ensureBluetoothReady(): Promise<void> {
+/** `ask`: show Android's "turn on Bluetooth" question if it is off. */
+export async function ensureBluetoothReady(ask = true): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   // Use raw BluetoothLe calls so readiness checks never stall behind an in-flight connect in BleClient's queue.
   if (!bleInitialized) {
@@ -124,8 +125,12 @@ export async function ensureBluetoothReady(): Promise<void> {
   } catch {
     // not all platforms can tell
   }
-  if (!enabled) {
+  if (enabled) return;
+  if (!ask) throw new Error(BLUETOOTH_OFF);
+  try {
     await BluetoothLe.requestEnable();
+  } catch {
+    throw new Error(BLUETOOTH_OFF); // the user said no
   }
 }
 
@@ -172,17 +177,18 @@ export class BleTransport implements ObdTransport {
 
   private constructor(public readonly deviceId: string, public readonly deviceName: string) {}
 
-  public static async connect(deviceId: string, name: string): Promise<BleTransport> {
+  /** `askToEnable: false` for reconnects, so a phone with Bluetooth off is not asked again every few seconds. */
+  public static async connect(deviceId: string, name: string, opts: { askToEnable?: boolean } = {}): Promise<BleTransport> {
     const myGen = ++connectGen;
     const t = new BleTransport(deviceId, name);
-    if (Capacitor.isNativePlatform()) await t.openNative(myGen);
+    if (Capacitor.isNativePlatform()) await t.openNative(myGen, opts.askToEnable ?? true);
     else await t.openWeb();
     return t;
   }
 
-  private async openNative(myGen: number) {
+  private async openNative(myGen: number, askToEnable: boolean) {
     const canceled = () => myGen !== connectGen || this.userClosed;
-    await ensureBluetoothReady();
+    await ensureBluetoothReady(askToEnable);
     if (canceled()) throw new Error('Connection canceled');
 
     const onDisconnect = () => {
@@ -218,7 +224,12 @@ export class BleTransport implements ObdTransport {
     }
     if (lastErr) throw new Error(`Could not connect to ${this.deviceName}. Is it plugged in and in range?`);
 
-    const services = (await BleClient.getServices(this.deviceId)) as unknown as GattService[];
+    // connected: from here on a failure has to let go of the adapter, or it stays taken
+    const letGo = async (err: unknown): Promise<never> => {
+      try { await BluetoothLe.disconnect({ deviceId: this.deviceId }); } catch { /* ignore */ }
+      throw err;
+    };
+    const services = (await BleClient.getServices(this.deviceId).catch(letGo)) as unknown as GattService[];
     if (canceled()) {
       void BluetoothLe.disconnect({ deviceId: this.deviceId }).catch(() => {});
       throw new Error('Connection canceled');
@@ -232,7 +243,7 @@ export class BleTransport implements ObdTransport {
 
     await BleClient.startNotifications(this.deviceId, choice.service, choice.notify, (value: DataView) => {
       this.onData(dataViewToText(value));
-    });
+    }).catch(letGo);
   }
 
   private async openWeb() {
@@ -244,7 +255,15 @@ export class BleTransport implements ObdTransport {
       this.onClose('Bluetooth link lost');
     });
     this.webServer = await dev.gatt.connect();
+    try {
+      await this.openWebBridge();
+    } catch (err) {
+      await this.close();
+      throw err;
+    }
+  }
 
+  private async openWebBridge() {
     const services: any[] = await this.webServer.getPrimaryServices();
     const described: GattService[] = [];
     for (const svc of services) {

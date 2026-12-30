@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ChevronDown } from 'lucide-react';
+import { X, Loader2, ChevronDown, Check } from 'lucide-react';
 import { cn } from '../utils/cn';
 import { pushBackHandler } from './backStack';
 
@@ -51,7 +51,7 @@ export const Button: React.FC<ButtonProps> = ({ variant = 'secondary', size = 'm
     className={cn(
       'inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition-colors',
       'disabled:opacity-50 disabled:pointer-events-none',
-      size === 'sm' && 'h-9 px-3 text-sm',
+      size === 'sm' && 'h-10 px-3 text-sm',
       size === 'md' && 'h-11 px-4 text-[15px]',
       size === 'lg' && 'h-12 px-5 text-base',
       block && 'w-full',
@@ -110,7 +110,7 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
           aria-selected={value === o.id}
           onClick={() => onChange(o.id)}
           className={cn(
-            'flex-1 min-w-0 h-11 text-[15px] font-semibold transition-colors inline-flex items-center justify-center gap-1 px-1 border-b-[3px]',
+            'flex-1 min-w-0 h-11 text-[15px] font-semibold transition-colors inline-flex items-center justify-center gap-1 px-0.5 border-b-[3px]',
             value === o.id ? 'border-accent text-accent' : 'border-line text-sub'
           )}
         >
@@ -126,7 +126,17 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
 
 // ---- Dropdown -----------------------------------------------------------------------------
 
-/** One choice from a list: takes one line however many options there are. */
+const MENU_GAP = 4;       // space between the button and the menu
+const MENU_EDGE = 8;      // keep this far from the screen edge
+const MENU_MAX = 320;     // tallest the menu gets before it scrolls
+
+interface MenuBox { left: number; width: number; top?: number; bottom?: number; maxHeight: number }
+
+/**
+ * One choice from a list: takes one line however many options there are. The list opens as a menu right
+ * under the button (above it when there is no room below), in the app's own look, instead of the
+ * system pop-up a plain <select> brings up on Android.
+ */
 export function Dropdown<T extends string>({ label, value, onChange, options, className }: {
   label: string;
   value: T;
@@ -134,17 +144,141 @@ export function Dropdown<T extends string>({ label, value, onChange, options, cl
   options: { id: T; label: string }[];
   className?: string;
 }) {
+  const [open, setOpen] = React.useState(false);
+  const [box, setBox] = React.useState<MenuBox | null>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+  const current = options.find(o => o.id === value);
+
+  const close = React.useCallback((refocus = false) => {
+    setOpen(false);
+    if (refocus) buttonRef.current?.focus();
+  }, []);
+
+  // Place the menu from the button's position: below it, or above it when that side has more room.
+  React.useLayoutEffect(() => {
+    if (!open) { setBox(null); return; }
+    const place = () => {
+      const r = buttonRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const vh = window.innerHeight;
+      const below = vh - r.bottom - MENU_GAP - MENU_EDGE;
+      const above = r.top - MENU_GAP - MENU_EDGE;
+      // roughly what the list needs (one row is 44px), so a short list does not flip up for nothing
+      const needed = Math.min(options.length * 44 + 8, MENU_MAX);
+      const up = below < needed && above > below;
+      const room = Math.max(120, up ? above : below);
+      setBox({
+        left: r.left,
+        width: r.width,
+        maxHeight: Math.min(MENU_MAX, room),
+        ...(up ? { bottom: vh - r.top + MENU_GAP } : { top: r.bottom + MENU_GAP }),
+      });
+    };
+    place();
+    window.addEventListener('resize', place);
+    // a sheet or tab that is still sliding in moves the button: measure again once it has settled
+    window.addEventListener('animationend', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('animationend', place, true);
+    };
+  }, [open, options.length]);
+
+  // Close with the Android back button or Escape (before anything behind it does), and when the page scrolls.
+  React.useEffect(() => {
+    if (!open) return;
+    const removeBack = pushBackHandler(() => close());
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopImmediatePropagation(); close(true); }
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
+      close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      removeBack();
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, close]);
+
+  // Start on the chosen item, scrolled into view and ready for the keyboard.
+  React.useEffect(() => {
+    if (!open || !box) return;
+    const chosen = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    (chosen ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus({ preventScroll: true });
+    chosen?.scrollIntoView({ block: 'nearest' });
+    // only when the menu first appears
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, box === null]);
+
+  const move = (e: React.KeyboardEvent) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const to = e.key === 'ArrowDown' ? at + 1 : e.key === 'ArrowUp' ? at - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;
+    if (to === null) return;
+    e.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, to))]?.focus();
+  };
+
   return (
     <div className={cn('relative min-w-0', className)}>
-      <select
+      <button
+        ref={buttonRef}
+        type="button"
         aria-label={label}
-        value={value}
-        onChange={e => onChange(e.target.value as T)}
-        className="h-11 w-full appearance-none truncate rounded-xl border border-line bg-surface pl-3.5 pr-10 text-[15px] font-semibold text-ink focus:border-accent focus:outline-none"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen(o => !o)}
+        onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setOpen(true); } }}
+        className={cn(
+          'flex h-11 w-full items-center rounded-xl border bg-surface pl-3.5 pr-10 text-left text-[15px] font-semibold text-ink transition-colors focus:outline-none',
+          open ? 'border-accent' : 'border-line focus-visible:border-accent'
+        )}
       >
-        {options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
-      </select>
-      <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sub" />
+        <span className="truncate">{current?.label ?? ''}</span>
+      </button>
+      <ChevronDown aria-hidden="true" className={cn('pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-sub transition-transform', open && 'rotate-180')} />
+      {open && createPortal(
+        // Rendered into <body>, above sheets: a sheet's scrolling area would otherwise clip the menu.
+        <div className="fixed inset-0 z-[60]" data-dropdown>
+          <div className="absolute inset-0" onClick={() => close()} />
+          {box && (
+            <div
+              ref={menuRef}
+              role="listbox"
+              aria-label={label}
+              onKeyDown={move}
+              className="animate-fade-in absolute overflow-y-auto rounded-xl border border-line bg-surface py-1 shadow-2xl ring-1 ring-black/5"
+              style={{ left: box.left, width: box.width, top: box.top, bottom: box.bottom, maxHeight: box.maxHeight, overscrollBehavior: 'contain' }}
+            >
+              {options.map(o => {
+                const chosen = o.id === value;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="option"
+                    aria-selected={chosen}
+                    onClick={() => { onChange(o.id); close(true); }}
+                    className={cn(
+                      'flex min-h-11 w-full items-center gap-2 px-3.5 py-2 text-left text-[15px] leading-snug transition-colors focus-visible:bg-surface2 focus:outline-none active:bg-surface2',
+                      chosen ? 'font-semibold text-accent' : 'text-ink'
+                    )}
+                  >
+                    <span className="min-w-0 flex-1">{o.label}</span>
+                    {chosen && <Check aria-hidden="true" className="h-4 w-4 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>,
+        document.body
+      )}
     </div>
   );
 }
@@ -157,7 +291,7 @@ export const Switch: React.FC<{ checked: boolean; onChange: (v: boolean) => void
     aria-checked={checked}
     aria-label={label}
     onClick={() => onChange(!checked)}
-    className={cn('relative h-7 w-12 shrink-0 rounded-full transition-colors', checked ? 'bg-accent' : 'bg-faint')}
+    className={cn("relative h-7 w-12 shrink-0 rounded-full transition-colors before:absolute before:-inset-2 before:content-['']", checked ? 'bg-accent' : 'bg-faint')}
   >
     <span className={cn('absolute top-0.5 left-0.5 h-6 w-6 rounded-full bg-white shadow transition-transform', checked && 'translate-x-5')} />
   </button>
@@ -272,9 +406,9 @@ export const Sheet: React.FC<{
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // only the top-most sheet answers Escape
+      // only the top-most sheet answers Escape, and not while a dropdown menu is open (Escape closes that first)
       const open = document.querySelectorAll('[data-sheet]');
-      if (e.key === 'Escape' && open[open.length - 1] === rootRef.current) closeRef.current();
+      if (e.key === 'Escape' && !document.querySelector('[data-dropdown]') && open[open.length - 1] === rootRef.current) closeRef.current();
     };
     window.addEventListener('keydown', onKey);
     acquireBodyScrollLock();

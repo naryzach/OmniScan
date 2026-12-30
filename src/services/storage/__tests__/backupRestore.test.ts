@@ -97,6 +97,15 @@ describe('BackupRestoreService', () => {
     expect(BackupRestoreService.parseAndValidate(JSON.stringify({ records: 'not an array' })).valid).toBe(false);
   });
 
+  it('refuses a file from somewhere else, and leaves out damaged drives', () => {
+    expect(BackupRestoreService.parseAndValidate(JSON.stringify({ records: [{ name: 'a song' }, null] })).valid).toBe(false);
+
+    const mixed = BackupRestoreService.parseAndValidate(JSON.stringify({ records: [sampleDrive, null, { name: 'x' }] }));
+    expect(mixed.valid).toBe(true);
+    expect(mixed.summary?.recordCount).toBe(1);
+    expect(mixed.data?.records.map(r => r.id)).toEqual([sampleDrive.id]);
+  });
+
   it('restores backup in merge mode without duplicating existing drives', () => {
     SessionStorage.saveRecord(sampleDrive);
 

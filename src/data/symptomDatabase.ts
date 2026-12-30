@@ -24,7 +24,7 @@ export interface SymptomGuide {
 export const SYMPTOM_DATABASE: SymptomGuide[] = [
   {
     id: 'rough-idle-shaking',
-    symptom: 'Engine Shakes or Idles Rough at Stoplights',
+    symptom: 'Engine shakes or idles rough at stoplights',
     category: 'Engine Performance',
     description: 'Vehicle vibrates noticeably or RPM tachometer needle bounces while waiting at red lights or in park, but smooths out when accelerating.',
     relatedDTCs: ['P0300', 'P0301', 'P0302', 'P0303', 'P0304', 'P0171', 'P0505'],
@@ -66,7 +66,7 @@ export const SYMPTOM_DATABASE: SymptomGuide[] = [
   },
   {
     id: 'hesitation-acceleration',
-    symptom: 'Hesitation, Stumbling or Bogging When Pressing Gas',
+    symptom: 'Hesitates or stumbles when you press the gas',
     category: 'Engine Performance',
     description: 'When stepping on the accelerator pedal to merge or pass, the car stumbles, jerks, or hesitates for 1-2 seconds before speeding up.',
     relatedDTCs: ['P0101', 'P0102', 'P0171', 'P2135', 'P0300'],
@@ -102,7 +102,7 @@ export const SYMPTOM_DATABASE: SymptomGuide[] = [
   },
   {
     id: 'gas-smell-evap',
-    symptom: 'Gasoline Smell Around the Vehicle or After Fill-up',
+    symptom: 'Gas smell around the car or after filling up',
     category: 'Emissions & Odors',
     description: 'Faint or strong fuel vapor smell outside the car, particularly after parking in a garage or filling the tank.',
     relatedDTCs: ['P0440', 'P0442', 'P0455', 'P0456'],
@@ -133,7 +133,7 @@ export const SYMPTOM_DATABASE: SymptomGuide[] = [
   },
   {
     id: 'engine-runs-cold-lukewarm-heater',
-    symptom: 'Heater Blows Lukewarm Air / Dash Temp Gauge Stays Low',
+    symptom: 'Heater blows lukewarm air, or the temperature gauge stays low',
     category: 'Temperature & Cooling',
     description: 'Cabin air never gets hot in cold weather, and temperature gauge needle remains hovering near Cold or below middle mark.',
     relatedDTCs: ['P0128', 'P0118', 'P0117'],
@@ -159,7 +159,7 @@ export const SYMPTOM_DATABASE: SymptomGuide[] = [
   },
   {
     id: 'battery-light-flicker-low-voltage',
-    symptom: 'Battery Light Flickers / Dim Headlights at Idle',
+    symptom: 'Battery light flickers, or headlights dim at idle',
     category: 'Starting & Electrical',
     description: 'Dashboard battery symbol lights up intermittently, interior dome lights dim at stoplights, or car cranks sluggishly.',
     relatedDTCs: ['P0562', 'U0100'],

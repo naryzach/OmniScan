@@ -25,7 +25,11 @@ export const RAPID_ACCEL_MIN_GAIN_MPH = 10;
 export const RAPID_ACCEL_MIN_END_MPH = 15;
 
 export class DriveRecorder {
+  /** The newest samples. Averages count every one taken, so they do not depend on how many are kept here. */
   public samples: TelemetrySample[] = [];
+  private taken = 0;
+  private coolantTaken = 0;
+  private paused = false;
   private startedAt = 0;
   private lastSampleAt = 0;
   private lastSpeedMph = 0;
@@ -83,6 +87,8 @@ export class DriveRecorder {
     if (this.active) return;
     this.active = true;
     this.samples = [];
+    this.taken = this.coolantTaken = 0;
+    this.paused = false;
     this.seenDtcs.clear();
     this.startedAt = Date.now();
     this.lastSampleAt = 0;
@@ -105,6 +111,13 @@ export class DriveRecorder {
     this.supported.clear();
   }
 
+  /**
+   * The car has stopped answering (switched off, or the link is gone). The adapter keeps its power and goes on
+   * reading the battery, but that is no longer the drive. It may carry on: call resume() when the car is back.
+   */
+  public pause() { this.paused = true; }
+  public resume() { this.paused = false; }
+
   /** Saves a rested / engine-off voltage if none was recorded before start. */
   public noteKeyOffVoltage(volts: number) {
     if (!this.active || volts <= 0) return;
@@ -120,7 +133,7 @@ export class DriveRecorder {
   }
 
   public sample(t: VehicleTelemetry) {
-    if (!this.active) return;
+    if (!this.active || this.paused) return;
     const now = Date.now();
     if (now - this.lastSampleAt < 300) return;
 
@@ -185,6 +198,7 @@ export class DriveRecorder {
       this.minCoolant = this.minCoolant === 0 ? t.coolantTempF : Math.min(this.minCoolant, t.coolantTempF);
       this.maxCoolant = Math.max(this.maxCoolant, t.coolantTempF);
       this.coolantSum += t.coolantTempF;
+      this.coolantTaken++;
     }
     if (t.batteryVoltage > 0) {
       this.battery.push(t.batteryVoltage);
@@ -210,6 +224,7 @@ export class DriveRecorder {
     if (t.baroPressureKpa > 0) this.baroPressureKpa = t.baroPressureKpa;
     if (t.engineRunTimeSec > 0) this.engineRunTimeSec = t.engineRunTimeSec;
 
+    this.taken++;
     this.samples.push({
       timestamp: now,
       timeFormatted: new Date(now).toLocaleTimeString(),
@@ -248,7 +263,7 @@ export class DriveRecorder {
     mode06?: Mode06Item[]
   ): DriveRecord | null {
     if (this.samples.length < 5) return null;
-    const endTime = Date.now();
+    const endTime = this.lastSampleAt; // not now: a drive is only closed some minutes after the car went quiet
     const ms = endTime - this.startedAt;
     const avg = (a: number[]) => (a.length ? Number((a.reduce((x, y) => x + y, 0) / a.length).toFixed(1)) : 0);
     let dtcs: DTC[] | undefined;
@@ -285,15 +300,15 @@ export class DriveRecorder {
         topSpeedMph: this.topSpeed,
         maxCoolantF: this.maxCoolant,
         minCoolantF: this.minCoolant > 0 ? this.minCoolant : undefined,
-        avgCoolantF: this.samples.length ? Math.round(this.coolantSum / this.samples.length) : undefined,
+        avgCoolantF: this.coolantTaken ? Math.round(this.coolantSum / this.coolantTaken) : undefined,
         avgBatteryVolts: avg(this.battery),
         minBatteryVolts: this.minBattery > 0 ? Number(this.minBattery.toFixed(1)) : undefined,
         maxBatteryVolts: this.maxBattery > 0 ? Number(this.maxBattery.toFixed(1)) : undefined,
         keyOffBatteryVolts: this.keyOffBatteryVolts,
         crankMinVolts: this.crankMinVolts,
-        avgEngineLoadPct: Math.round(this.loadSum / this.samples.length),
+        avgEngineLoadPct: Math.round(this.loadSum / this.taken),
         maxEngineLoadPct: this.maxLoad,
-        avgThrottlePosPct: Math.round(this.throttleSum / this.samples.length),
+        avgThrottlePosPct: Math.round(this.throttleSum / this.taken),
         maxThrottlePosPct: this.maxThrottle,
         distanceMiles: Number(this.distanceMiles.toFixed(2)),
         idleTimeSeconds: Math.round(this.idleTimeSeconds),

@@ -1,5 +1,5 @@
 import { ElmClient, ElmReply, ElmError } from './elm';
-import { ObdTransport, LogEntry, sleep, clock } from './transport';
+import { ObdTransport, LogEntry, BLUETOOTH_OFF, sleep, clock } from './transport';
 import { PID_DEFINITIONS, ALL_PID_CODES } from './pidDefinitions';
 import {
   decodeLivePid, parseSupportedPids, parseDTCResponse, parseReadinessMonitors, ReadinessResult,
@@ -73,6 +73,7 @@ export class ObdSession {
   private vehicle: VehicleState = 'unknown';
   private stopped = false;
   private reconnecting = false;
+  private releasing: Promise<void> = Promise.resolve();
   private runId = 0;
   private scale: number;
 
@@ -140,7 +141,8 @@ export class ObdSession {
       if (this.stopped) return;
     } catch (err: any) {
       this.elm?.close();
-      try { await this.transport?.close(); } catch { /* ignore */ }
+      if (this.reconnecting) return; // the link dropped during set-up, and that has started the reconnect loop
+      await this.release();
       if (this.stopped) return;
       // A sensor that sleeps with the car (FIXD and others) is simply not there yet: keep waiting for it
       // instead of failing, unless this device can never work.
@@ -160,7 +162,7 @@ export class ObdSession {
     this.stopped = true;
     this.runId++;
     this.elm?.close('Disconnected');
-    try { await this.transport?.close(); } catch { /* ignore */ }
+    await this.release();
     this.setLink('closed', 'Disconnected');
     this.setVehicle('unknown', 'Disconnected');
   }
@@ -169,9 +171,18 @@ export class ObdSession {
     this.transport = transport;
     const elm = new ElmClient(transport, this.scale);
     elm.onLog = e => this.cb.onLog?.(e);
-    elm.onStall = () => this.handleLinkLoss('The adapter stopped responding');
-    transport.onClose = reason => this.handleLinkLoss(reason ?? 'Link lost');
+    const lost = (reason: string) => { if (this.transport === transport) this.handleLinkLoss(reason); };
+    elm.onStall = () => lost('The adapter stopped responding');
+    transport.onClose = reason => lost(reason ?? 'Link lost');
     this.elm = elm;
+  }
+
+  /** Lets go of the current link. A new one must not open before this is done: closing late would cut it off. */
+  private release(): Promise<void> {
+    const transport = this.transport;
+    this.transport = null;
+    if (transport) this.releasing = this.releasing.then(() => transport.close()).catch(() => { /* already gone */ });
+    return this.releasing;
   }
 
   private alive(id: number): boolean {
@@ -191,9 +202,10 @@ export class ObdSession {
   }
 
   private handleLinkLoss(reason: string) {
-    if (this.stopped || this.reconnecting) return;
-    this.runId++;
+    if (this.stopped) return;
     this.elm?.close(reason);
+    if (this.reconnecting) return; // setting up the new link fails now, and the loop tries again
+    this.runId++;
     this.setVehicle('unknown', 'Adapter link lost');
     if (!this.opts.canReconnect) {
       this.setLink('closed', reason);
@@ -206,9 +218,11 @@ export class ObdSession {
     this.reconnecting = true;
     const backoff = [1500, 3000, 5000, 8000];
     let attempt = 0;
+    let bluetoothOff = reason === BLUETOOTH_OFF;
     try {
       while (!this.stopped) {
-        this.setLink('reconnecting', attempt === 0 ? `${reason}. Reconnecting...` : `Reconnecting (try ${attempt + 1})...`);
+        this.setLink('reconnecting', bluetoothOff ? BLUETOOTH_OFF : attempt === 0 ? `${reason}. Reconnecting...` : `Reconnecting (try ${attempt + 1})...`);
+        await this.release();
         await sleep(this.T(backoff[Math.min(attempt, backoff.length - 1)]));
         if (this.stopped) return;
         try {
@@ -224,9 +238,9 @@ export class ObdSession {
           this.setLink('ready', `Reconnected to ${transport.deviceName}`);
           void this.mainLoop(++this.runId);
           return;
-        } catch {
+        } catch (err: any) {
           this.elm?.close();
-          try { await this.transport?.close(); } catch { /* ignore */ }
+          bluetoothOff = err?.message === BLUETOOTH_OFF;
           attempt++;
         }
       }
@@ -408,6 +422,18 @@ export class ObdSession {
     return candidates.find(p => !this.supported || this.supported.has(p) || p === '0100') ?? '0100';
   }
 
+  /** Whether the ECU still answers. Counts the misses in a row, and notes whether the engine turns. */
+  private async heartbeat(pid: string): Promise<boolean> {
+    const { value } = await this.queryPid(pid);
+    if (value === null) {
+      this.hbFails++;
+      return false;
+    }
+    this.hbFails = 0;
+    this.updateEngineState(pid, value);
+    return true;
+  }
+
   private noteNoData(pid: string) {
     const hits = (this.noDataHits.get(pid) ?? 0) + 1;
     this.noDataHits.set(pid, hits);
@@ -460,10 +486,8 @@ export class ObdSession {
 
       // 1. heartbeat: tells us whether the ECU is still there and whether the engine turns
       const hb = this.heartbeatPid();
-      const beat = await this.queryPid(hb);
-      if (!this.alive(id)) return;
-      if (beat.value === null) {
-        this.hbFails++;
+      if (!(await this.heartbeat(hb))) {
+        if (!this.alive(id)) return;
         if (this.hbFails >= 3) {
           await this.ecuLost('The ECU stopped answering');
           return;
@@ -471,33 +495,30 @@ export class ObdSession {
         await sleep(this.T(80));
         continue;
       }
-      this.hbFails = 0;
-      this.updateEngineState(hb, beat.value);
 
-      // 2. fast values every cycle
-      for (const pid of this.activePids('fast')) {
-        if (pid === hb) continue;
-        if (!this.alive(id)) return;
-        const r = await this.queryPid(pid);
-        if (r.failed && this.elm?.isClosed) return;
-        if (pid === '010D' && r.value !== null && hb !== '010C') this.updateEngineState(pid, r.value);
-      }
-
-      // 3. rotate through the rest
+      // 2. fast values every cycle, then rotate through the rest
+      const batch = this.activePids('fast').filter(p => p !== hb);
       const normal = this.activePids('normal');
       const perCycle = this.isCan ? (this.vehicle === 'running' ? 3 : 4) : 2;
-      for (let i = 0; i < perCycle && normal.length > 0; i++) {
-        if (!this.alive(id)) return;
-        await this.queryPid(normal[this.normalRing++ % normal.length]);
-      }
-      if (!this.isCan && hb === '010C' && this.vehicle === 'running' && this.alive(id)) {
-        // on a 10 kbaud bus a full cycle takes over a second: sample RPM again so the gauge stays lively
-        await this.queryPid(hb);
-      }
+      for (let i = 0; i < perCycle && normal.length > 0; i++) batch.push(normal[this.normalRing++ % normal.length]);
+      // on a 10 kbaud bus a full cycle takes over a second: sample RPM again so the gauge stays lively
+      if (!this.isCan && hb === '010C' && this.vehicle === 'running') batch.push(hb);
       if (cycle % 3 === 0) {
         const slow = this.activePids('slow');
-        if (slow.length > 0 && this.alive(id)) await this.queryPid(slow[this.slowRing++ % slow.length]);
+        if (slow.length > 0) batch.push(slow[this.slowRing++ % slow.length]);
       }
+
+      // 3. ask for them. When one fails: is it that sensor, or has the car gone quiet? Finding out at once saves
+      // waiting for all the others to time out, with old numbers on screen (up to 25 s when the car is switched off)
+      let quiet = false;
+      for (const pid of batch) {
+        if (!this.alive(id)) return;
+        const { value } = await this.queryPid(pid);
+        if (pid === '010D' && value !== null && hb !== '010C') this.updateEngineState(pid, value);
+        if (value === null && pid !== hb && this.alive(id) && !(await this.heartbeat(hb))) { quiet = true; break; }
+      }
+      if (!this.alive(id)) return;
+      if (quiet) continue;
 
       // 4. battery voltage from the adapter, cheap and independent of the ECU
       if (Date.now() - this.lastVoltsAt > this.T(2000)) await this.readVoltage();

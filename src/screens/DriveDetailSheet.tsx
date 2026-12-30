@@ -192,7 +192,7 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
                         key={d.code + d.type + i}
                         type="button"
                         onClick={() => setSelectedDtc(d)}
-                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-lg bg-surface px-2 font-mono text-[11px] font-semibold text-bad active:bg-surface2"
+                        className="inline-flex min-h-10 cursor-pointer items-center gap-1 rounded-lg bg-surface px-2 font-mono text-[11px] font-semibold text-bad active:bg-surface2"
                       >
                         {d.code}
                         {d.type && <span className="text-[10px] text-bad font-normal">({d.type})</span>}
@@ -467,8 +467,8 @@ export const DriveDetailSheet: React.FC<Props> = ({ record, onClose, onBuildRepo
                   type="text"
                   value={search}
                   onChange={e => { setSearch(e.target.value); setPage(0); }}
-                  placeholder="Filter by time, rpm, or speed..."
-                  className="w-full rounded-xl border border-line bg-surface py-2 pl-9 pr-3 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
+                  aria-label="Filter the readings" placeholder="Filter by time, rpm, or speed..."
+                  className="w-full rounded-xl border border-line bg-surface py-2.5 pl-9 pr-3 text-sm text-ink placeholder-sub focus:border-accent/40 focus:outline-none"
                 />
               </div>
 
